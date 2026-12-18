@@ -1,6 +1,6 @@
 // Service worker: offline app shell + cache-first card images.
 // Bump SHELL_VERSION when app files change so phones pick up the new version.
-const SHELL_VERSION = 'shell-v2';
+const SHELL_VERSION = 'shell-v3';
 const IMAGE_CACHE = 'card-images-v1';
 const MAX_IMAGES = 4000;
 
@@ -18,7 +18,8 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(SHELL_VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: 'reload' skips the browser's HTTP cache, so a new version never stores stale files.
+  event.waitUntil(caches.open(SHELL_VERSION).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
