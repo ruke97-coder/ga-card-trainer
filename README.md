@@ -1,13 +1,13 @@
 # GA Card Trainer
 
-An installable web app for learning Grand Archive TCG cards. It shows a card with everything but the art blurred. You pick the name from four choices, then the effect from four choices, then the card is revealed. Cards you miss come back sooner (five-box spaced repetition).
+An installable web app for learning Grand Archive TCG cards. It shows a card with its name, cost, rules text and stats erased. You pick the name from four choices, then the effect from four choices, then the card is revealed. Cards you miss come back sooner (five-box spaced repetition).
 
 Works in Chrome on Android (install it to your home screen), on desktop, and offline after the first load.
 
 ## What's in version 1
 
-- **Name, then effect** questions, with wrong answers drawn from similar cards (same type, element and class on Hard).
-- **Three views:** Art focus (default), Art + stats, Art only.
+- **Name, then effect** questions. Wrong effects share the right one's bonus labels (Class Bonus, the same champion's bonus, Level, Element, Sheen) and, where possible, its card type and ability labels. Each option's own name is hidden in effect text.
+- **Two views:** Card with text erased (default: keeps the frame, element and type line), and Art only.
 - **Card pool toggles:** Standard-legal only (on by default), include tokens, include masteries, exclude champions.
 - **Filters:** set (first editions merged into their set), element, and competitive play from Fractal of Insight (Any / Seen recently / Meta).
 - **Review** (spaced repetition, due cards first, then up to 10/20/50 new cards a day) and **Practice** (random, no scheduling).
@@ -56,7 +56,11 @@ In `scripts/sync.mjs`:
 
 In `public/js/quiz.js`:
 
-- `ART_WINDOWS`: where the sharp art window sits for normal cards, tokens and masteries (percent of card height and width). If a card's window looks off, tap **Art window looks off?** on its reveal screen. Stats then lists those cards so you can adjust these numbers.
+- `ART_WINDOWS`: where the art crop sits for the Art only view.
+
+In `public/js/eraser.js`:
+
+- `ERASE_TEMPLATES`: the name bar, cost circle, text box and stat-pill positions that get erased (pixels of the 500x700 card image). If a card looks wrong, tap **Erasing looks off?** on its reveal screen. Stats then lists those cards so you can adjust these numbers.
 
 When you change files in `public/`, also bump `SHELL_VERSION` in `public/sw.js`, so installed apps pick up the new version.
 
