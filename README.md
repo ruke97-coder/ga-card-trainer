@@ -61,6 +61,8 @@ In `public/js/quiz.js`:
 In `public/js/eraser.js`:
 
 - `ERASE_TEMPLATES`: where the name bar, cost circle, text box and stat pills are (pixels of the 500x700 card image). Inside those areas only the ink (letters, digits, icons, bonus labels) is detected and filled in from the surrounding background, so borders and shading stay as printed. If a card looks wrong, tap **Erasing looks off?** on its reveal screen. Stats then lists those cards so you can adjust these numbers.
+- `FULL_ART` (in `eraser.js`): Ultra Rare and promo printings are full-art, so their name and rules text are covered with boxes instead. The quiz prefers a standard-frame printing (Common to Super Rare) when a card has one, so boxes only appear for cards printed only in full-art.
+- Wrong answers are always picked at the hardest level: same type, element and class for names; for effects, the same element set (Exalted included) and the same bonus labels.
 
 When you change files in `public/`, also bump `SHELL_VERSION` in `public/sw.js`, so installed apps pick up the new version.
 
