@@ -1,6 +1,6 @@
 // Service worker: offline app shell + cache-first card images.
 // Bump SHELL_VERSION when app files change so phones pick up the new version.
-const SHELL_VERSION = 'shell-v1';
+const SHELL_VERSION = 'shell-v2';
 const IMAGE_CACHE = 'card-images-v1';
 const MAX_IMAGES = 4000;
 
