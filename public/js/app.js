@@ -1,7 +1,8 @@
 // GA Card Trainer: screens and session flow.
 
 import { kvGet, kvSet, progressAll, progressPut, progressClear, progressPutMany } from './store.js';
-import { renderEffect } from './effect.js';
+import { renderEffect, namesOf } from './effect.js';
+import { eraseCard } from './eraser.js';
 import * as Q from './quiz.js';
 
 const DAY = 864e5;
@@ -40,6 +41,7 @@ async function boot() {
       kvGet('settings'), progressAll(), kvGet('reports'), kvGet('newToday'), kvGet('snapshot'), kvGet('version'),
     ]);
     state.settings = { ...Q.DEFAULT_SETTINGS, ...(settings || {}) };
+    if (state.settings.view !== 'art') state.settings.view = 'erase'; // older blur modes
     state.progress = new Map((prog || []).map((r) => [r.id, r]));
     state.reports = reports || [];
     if (newToday && newToday.date === today()) state.newToday = newToday;
@@ -232,7 +234,8 @@ function renderSetup() {
     </section>
     <section class="panel">
       <h3>How cards are shown</h3>
-      <div class="seg">${seg('view', 'focus', 'Art focus')}${seg('view', 'stats', 'Art + stats')}${seg('view', 'art', 'Art only')}</div>
+      <div class="seg">${seg('view', 'erase', 'Card, text erased')}${seg('view', 'art', 'Art only')}</div>
+      <p class="muted small">Card, text erased hides the name, cost, rules text and stats but keeps the frame, element and type line.</p>
       <h3>Wrong answers</h3>
       <div class="seg">${seg('difficulty', 'easy', 'Easy')}${seg('difficulty', 'normal', 'Normal')}${seg('difficulty', 'hard', 'Hard')}</div>
       <p class="muted small">Hard picks wrong answers from cards of the same type, element and class.</p>
@@ -276,7 +279,7 @@ function cardVisual(card, cls = '') {
   const ed = Q.quizEdition(card, setFilter, state.setDates);
   const url = Q.imageUrl(ed.i);
   const win = Q.artWindow(card);
-  if (s.view === 'art' && !cls.includes('revealed')) {
+  if (s.view === 'art' && !cls.includes('large')) {
     // Art only: crop the art window and scale it to fill the box.
     const w = 100 - win.left - win.right;
     const h = 100 - win.top - win.bottom;
@@ -286,12 +289,29 @@ function cardVisual(card, cls = '') {
         style="width:${(10000 / w).toFixed(3)}%;margin-left:-${(win.left * 100 / w).toFixed(3)}%;margin-top:-${(win.top * 1.4 * 100 / w).toFixed(3)}%"
         onerror="this.parentElement.classList.add('missing')"></div>`;
   }
-  const stats = s.view === 'stats' ? `<img class="layer sharp stats" src="${url}" crossorigin="anonymous" alt="" draggable="false" style="clip-path:${Q.insetCss(Q.STATS_WINDOW)}">` : '';
-  return `<div class="cardwrap ${cls}" data-slug="${esc(card.s)}">
-    <img class="layer blur" src="${url}" crossorigin="anonymous" alt="" draggable="false" onerror="this.parentElement.classList.add('missing')">
-    <img class="layer sharp" src="${url}" crossorigin="anonymous" alt="" draggable="false" style="clip-path:${Q.insetCss(win)}">
-    ${stats}
+  const kind = Q.kindOf(card);
+  const eraseKind = kind === 'champion' || kind === 'token' || kind === 'mastery' ? kind : 'default';
+  return `<div class="cardwrap ${cls}" data-erase="${url}" data-kind="${eraseKind}">
+    <img class="layer orig" src="${url}" crossorigin="anonymous" alt="" draggable="false" onerror="this.parentElement.classList.add('missing')">
+    <canvas class="layer erased" width="500" height="700"></canvas>
+    <div class="cover c-name"></div><div class="cover c-text"></div><div class="cover c-cost"></div>
   </div>`;
+}
+
+// Paint the erased version of each card on screen. Resolves when done.
+function paintCards() {
+  const jobs = [...app.querySelectorAll('.cardwrap[data-erase]:not(.painted):not(.fallback)')].map((wrap) => new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const ok = eraseCard(img, wrap.querySelector('canvas'), wrap.dataset.kind);
+      wrap.classList.add(ok ? 'painted' : 'fallback');
+      resolve();
+    };
+    img.onerror = () => { wrap.classList.add('missing'); resolve(); };
+    img.src = wrap.dataset.erase;
+  }));
+  return Promise.all(jobs);
 }
 
 function prefetchNext() {
@@ -326,6 +346,7 @@ function showQuestion() {
     ${cardVisual(card)}
     <p class="prompt">What's this card called?</p>
     <div class="choices">${ss.nameChoices.map((c, k) => `<button class="choice" data-choice="${k}"><span class="key">${k + 1}</span>${esc(c.n)}</button>`).join('')}</div>`;
+  paintCards();
   prefetchNext();
 }
 
@@ -363,7 +384,8 @@ function showEffectStep() {
     ${cardVisual(card, 'small')}
     <p class="answer-line">${ss.nameOk ? '✓' : '✗'} It's <b>${esc(card.n)}</b></p>
     <p class="prompt">What does it do?</p>
-    <div class="choices">${ss.fxChoices.map((c, k) => `<button class="choice fx" data-choice="${k}">${renderEffect(c.fx)}</button>`).join('')}</div>`;
+    <div class="choices">${ss.fxChoices.map((c, k) => `<button class="choice fx" data-choice="${k}">${renderEffect(c.fx, null, [...namesOf(c), ...namesOf(card)])}</button>`).join('')}</div>`;
+  paintCards();
   window.scrollTo(0, 0);
 }
 
@@ -378,20 +400,23 @@ async function showReveal() {
   app.innerHTML = `
     ${header()}
     <div class="reveal">
-      ${cardVisual(card, 'large revealed')}
+      ${cardVisual(card, 'large')}
       <div class="results">${res('Name', ss.nameOk)}${res('Effect', ss.effectOk)}</div>
       <div class="name">${esc(card.n)}</div>
       <div class="fxbox">${renderEffect(card.fx, card.n)}</div>
       ${fr ? `<p class="meta-line">${tierName} · in ${fmt(fr.r)} decklists in ~60 days · <a href="https://fractalofin.site/card/${esc(fr.s)}.html" target="_blank" rel="noopener">Fractal</a></p>` : ''}
       <div class="row" style="justify-content:space-between">
-        <button class="link" data-action="report">Art window looks off?</button>
+        <button class="link" data-action="report">Erasing looks off?</button>
         <a class="small" href="https://index.gatcg.com/card/${esc(card.s)}" target="_blank" rel="noopener">Index ↗</a>
       </div>
       <div class="sticky-bottom"><button class="primary big" data-action="next" style="width:100%">Next</button></div>
     </div>`;
-  // Animate the reveal: start blurred, then clear.
+  // Animate the reveal: show the erased card, then fade the real one in.
   const wrap = app.querySelector('.cardwrap');
-  if (wrap) { wrap.classList.remove('revealed'); requestAnimationFrame(() => requestAnimationFrame(() => wrap.classList.add('revealed'))); }
+  if (wrap) {
+    await Promise.race([paintCards(), new Promise((r) => setTimeout(r, 1500))]);
+    requestAnimationFrame(() => requestAnimationFrame(() => wrap.classList.add('revealed')));
+  }
 }
 
 async function record(card, nameOk, effectOk) {
@@ -488,7 +513,7 @@ function renderStats() {
       <input type="file" id="import-file" accept="application/json" hidden>
       <button class="ghost" data-action="reset" style="color:var(--bad)">Reset all progress</button>
     </section>
-    ${state.reports.length ? `<section class="panel"><h3>Art windows reported (${state.reports.length})</h3>
+    ${state.reports.length ? `<section class="panel"><h3>Cards reported as erased wrong (${state.reports.length})</h3>
       <p class="small muted">${state.reports.map(esc).join(', ')}</p>
       <div class="row"><button class="grow" data-action="copy-reports">Copy list</button><button class="grow" data-action="clear-reports">Clear</button></div></section>` : ''}`;
 }

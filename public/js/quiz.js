@@ -1,7 +1,7 @@
 // Quiz logic: card pool, which printing to show, art windows, wrong answers,
 // and Leitner scheduling. No DOM code here.
 
-import { plainEffect } from './effect.js';
+import { plainEffect, effectFeatures } from './effect.js';
 
 export const IMAGE_BASE = 'https://api.gatcg.com/cards/images/';
 export const imageUrl = (id) => `${IMAGE_BASE}${id}.jpg`;
@@ -62,7 +62,7 @@ export const DEFAULT_SETTINGS = {
   sets: [],
   tier: 'any',          // any | recent | meta
   elements: [],
-  view: 'focus',        // focus | stats | art
+  view: 'erase',        // erase | art
   difficulty: 'normal', // easy | normal | hard
   length: 20,
   newPerDay: 20,
@@ -130,32 +130,61 @@ export function nameChoices(card, all, difficulty, avoid = new Set()) {
   return shuffle([card, ...firstPass, ...rest]);
 }
 
+// Memoised effect features (bonus bubbles, ability labels, keywords).
+const fe = (c) => (c._fe ??= effectFeatures(c.fx));
+const inter = (a, b) => { let n = 0; for (const x of a) if (b.has(x)) n++; return n; };
+
+// How many of the closest candidates to choose from, by difficulty.
+const TOP_K = { hard: 5, normal: 10, easy: 30 };
+
+// Wrong effects that look like the right one: first the same bonus bubbles
+// exactly (Class Bonus, the same champion's bonus, Level, Element, Sheen...),
+// then the same bubbles with any champion's bonus, then the rest. Within a
+// tier, rank by same card kind, shared ability labels ("On Enter",
+// "Banish this card"), shared keywords, element, class and text length.
 export function effectChoices(card, all, difficulty, avoid = new Set()) {
   const k = kindOf(card);
+  const f = fe(card);
   const mine = pe(card);
-  const len = mine.length;
+  const len = mine.length || 1;
   const seen = new Set([mine.toLowerCase()]);
-  const base = all.filter((c) => {
-    if (c.id === card.id || !c.fx) return false;
-    return !seen.has(pe(c).toLowerCase());
-  });
-  const near = (c, pct) => Math.abs(pe(c).length - len) <= len * pct;
-  const sameKind = base.filter((c) => kindOf(c) === k);
-  const t1 = sameKind.filter((c) => overlap(c.el, card.el) && near(c, 0.3));
-  const t2 = sameKind.filter((c) => near(c, 0.5));
-  const t3 = base.filter((c) => near(c, 0.6));
-  const tiers = [t1, t2, sameKind, t3, base].slice(START_TIER[difficulty] ?? 1);
-  const used = new Set([card.id]);
+  const tierOf = (c) => {
+    const g = fe(c);
+    if (g.bub === f.bub) return 0;
+    if (g.gen === f.gen) return 1;
+    if (f.genSet.size && inter(g.genSet, f.genSet) === f.genSet.size) return 2; // has all of ours, plus more
+    if (inter(g.genSet, f.genSet) > 0 || (!f.genSet.size && !g.genSet.size)) return 3;
+    return 4;
+  };
+  const score = (c) => {
+    const g = fe(c);
+    return (kindOf(c) === k ? 4 : 0)
+      + 3 * Math.min(3, inter(g.labels, f.labels))
+      + Math.min(3, inter(g.kws, f.kws))
+      + (overlap(c.el, card.el) ? 1 : 0)
+      + (overlap(c.c, card.c) ? 1 : 0)
+      + 2 * (1 - Math.min(1, Math.abs(pe(c).length - len) / len))
+      - (g.labels.size && !f.labels.size ? 1 : 0);
+  };
+  const tiers = [[], [], [], [], []];
+  for (const c of all) {
+    if (c.id === card.id || !c.fx) continue;
+    if (seen.has(pe(c).toLowerCase())) continue;
+    tiers[tierOf(c)].push({ c, s: score(c) + Math.random() * 0.5 });
+  }
+  const K = TOP_K[difficulty] ?? 10;
   const picked = [];
-  // Different effect texts only (reprints and functional twins share text).
   for (const tier of tiers) {
-    for (const c of shuffle(tier.filter((x) => !avoid.has(x.id)))) {
+    if (picked.length >= 3) break;
+    const ranked = tier.sort((a, b) => b.s - a.s);
+    const fresh = ranked.filter((x) => !avoid.has(x.c.id));
+    const pool = (fresh.length >= 3 - picked.length ? fresh : ranked).slice(0, Math.max(K, 3 - picked.length));
+    for (const { c } of shuffle(pool)) {
       if (picked.length >= 3) break;
       const p = pe(c).toLowerCase();
-      if (used.has(c.id) || seen.has(p)) continue;
-      used.add(c.id); seen.add(p); picked.push(c);
+      if (seen.has(p)) continue;
+      seen.add(p); picked.push(c);
     }
-    if (picked.length >= 3) break;
   }
   return shuffle([card, ...picked]);
 }
