@@ -60,7 +60,7 @@ In `public/js/quiz.js`:
 
 In `public/js/eraser.js`:
 
-- `ERASE_TEMPLATES`: the name bar, cost circle, text box and stat-pill positions that get erased (pixels of the 500x700 card image). If a card looks wrong, tap **Erasing looks off?** on its reveal screen. Stats then lists those cards so you can adjust these numbers.
+- `ERASE_TEMPLATES`: where the name bar, cost circle, text box and stat pills are (pixels of the 500x700 card image). Inside those areas only the ink (letters, digits, icons, bonus labels) is detected and filled in from the surrounding background, so borders and shading stay as printed. If a card looks wrong, tap **Erasing looks off?** on its reveal screen. Stats then lists those cards so you can adjust these numbers.
 
 When you change files in `public/`, also bump `SHELL_VERSION` in `public/sw.js`, so installed apps pick up the new version.
 
