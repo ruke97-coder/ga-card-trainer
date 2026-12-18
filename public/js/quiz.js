@@ -1,0 +1,194 @@
+// Quiz logic: card pool, which printing to show, art windows, wrong answers,
+// and Leitner scheduling. No DOM code here.
+
+import { plainEffect } from './effect.js';
+
+export const IMAGE_BASE = 'https://api.gatcg.com/cards/images/';
+export const imageUrl = (id) => `${IMAGE_BASE}${id}.jpg`;
+
+// ---------- card kinds ----------
+
+export function kindOf(c) {
+  const t = c.t;
+  if (t.includes('CHAMPION')) return 'champion';
+  if (t.includes('TOKEN')) return 'token';
+  if (t.includes('MASTERY')) return 'mastery';
+  if (t.includes('REGALIA')) return 'regalia';
+  for (const k of ['ALLY', 'ACTION', 'ATTACK', 'ITEM', 'WEAPON', 'DOMAIN', 'PHANTASIA']) if (t.includes(k)) return k.toLowerCase();
+  return (t[0] || 'other').toLowerCase();
+}
+
+// ---------- art windows ----------
+// Insets (percent of the 500x700 card image) of the part that stays sharp.
+// Calibrated on ALC, CBL and PTM cards: name bar ends ~11%, type line starts ~66%.
+export const ART_WINDOWS = {
+  default: { top: 11.5, right: 3.5, bottom: 34.5, left: 3.5 },
+  token: { top: 11.5, right: 3.5, bottom: 22, left: 3.5 },
+  mastery: { top: 2, right: 3, bottom: 48, left: 3 },
+};
+// Bottom-right stats strip (power, life, durability) for "Art + stats" mode.
+export const STATS_WINDOW = { top: 90, right: 3.5, bottom: 4.5, left: 40 };
+
+export const artWindow = (c) => ART_WINDOWS[kindOf(c)] || ART_WINDOWS.default;
+export const insetCss = (w) => `inset(${w.top}% ${w.right}% ${w.bottom}% ${w.left}% round 2%)`;
+
+// ---------- sets ----------
+
+export const setKey = (prefix) => prefix.replace(/ 1st$/, '');
+const SPECIAL_PRINT = /Alter|^P\d\d$|^SP\d|^DEMO|^SLC$|^PRXY$|^GSC$|^KSP$|^EVP$|LGS$|OS$/;
+
+// Pick the printing to show. Prefer a normal-frame printing (rarity C to UR,
+// not an alter or promo), in the chosen sets if any.
+export function quizEdition(card, setFilter, setDates) {
+  const eds = card.ed.filter((e) => !e.cf);
+  const normal = (e) => e.r >= 1 && e.r <= 5 && !SPECIAL_PRINT.test(e.p);
+  let pool = eds;
+  if (setFilter && setFilter.size) {
+    const inSet = eds.filter((e) => setFilter.has(setKey(e.p)));
+    if (inSet.length) pool = inSet;
+  }
+  const good = pool.filter(normal);
+  const pick = (list) => list.find((e) => e.d) || [...list].sort((a, b) => (setDates[setKey(b.p)] || '').localeCompare(setDates[setKey(a.p)] || ''))[0];
+  return (good.length && pick(good)) || pick(pool) || eds[0] || card.ed[0];
+}
+
+// ---------- pool ----------
+
+export const DEFAULT_SETTINGS = {
+  standardOnly: true,
+  tokens: false,
+  masteries: false,
+  excludeChampions: false,
+  sets: [],
+  tier: 'any',          // any | recent | meta
+  elements: [],
+  view: 'focus',        // focus | stats | art
+  difficulty: 'normal', // easy | normal | hard
+  length: 20,
+  newPerDay: 20,
+  haptics: true,
+};
+
+export function inPool(c, s) {
+  const k = kindOf(c);
+  if (s.standardOnly && !c.std) return false;
+  if (!s.tokens && k === 'token') return false;
+  if (!s.masteries && k === 'mastery') return false;
+  if (s.excludeChampions && k === 'champion') return false;
+  if (s.tier === 'meta' && !(c.fr && c.fr.k >= 2)) return false;
+  if (s.tier === 'recent' && !(c.fr && c.fr.k >= 1)) return false;
+  if (s.sets.length && !c.ed.some((e) => s.sets.includes(setKey(e.p)))) return false;
+  if (s.elements.length && !c.el.some((e) => s.elements.includes(e))) return false;
+  return true;
+}
+
+export const buildPool = (cards, s) => cards.filter((c) => inPool(c, s));
+
+// ---------- random helpers ----------
+
+export function shuffle(a) {
+  const arr = [...a];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+const sample = (arr, n) => shuffle(arr).slice(0, n);
+const overlap = (a, b) => a.some((x) => b.includes(x));
+const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+// Memoised plain-text effect (computed once per card).
+const pe = (c) => (c._plain ??= plainEffect(c.fx));
+
+// ---------- wrong answers ----------
+
+const START_TIER = { hard: 0, normal: 1, easy: 2 };
+
+// Fill `need` slots from tier lists, closest tier first, then widen.
+function fillFromTiers(tiers, need, used) {
+  const picked = [];
+  for (const tier of tiers) {
+    if (picked.length >= need) break;
+    const fresh = tier.filter((c) => !used.has(c.id));
+    for (const c of sample(fresh, need - picked.length)) { picked.push(c); used.add(c.id); }
+  }
+  return picked;
+}
+
+export function nameChoices(card, all, difficulty, avoid = new Set()) {
+  const k = kindOf(card);
+  const n = norm(card.n);
+  const base = all.filter((c) => c.id !== card.id && norm(c.n) !== n);
+  const sameKind = base.filter((c) => kindOf(c) === k);
+  const sameEl = sameKind.filter((c) => overlap(c.el, card.el));
+  const t1 = sameEl.filter((c) => overlap(c.c, card.c) && (k !== 'champion' || Math.abs((c.lv ?? 0) - (card.lv ?? 0)) <= 1));
+  const tiers = [t1, sameEl, sameKind, base].slice(START_TIER[difficulty] ?? 1);
+  const used = new Set([card.id]);
+  // Avoid repeating last time's wrong answers for this card when we can.
+  const firstPass = fillFromTiers(tiers.map((t) => t.filter((c) => !avoid.has(c.id))), 3, used);
+  const rest = firstPass.length < 3 ? fillFromTiers(tiers, 3 - firstPass.length, used) : [];
+  return shuffle([card, ...firstPass, ...rest]);
+}
+
+export function effectChoices(card, all, difficulty, avoid = new Set()) {
+  const k = kindOf(card);
+  const mine = pe(card);
+  const len = mine.length;
+  const seen = new Set([mine.toLowerCase()]);
+  const base = all.filter((c) => {
+    if (c.id === card.id || !c.fx) return false;
+    return !seen.has(pe(c).toLowerCase());
+  });
+  const near = (c, pct) => Math.abs(pe(c).length - len) <= len * pct;
+  const sameKind = base.filter((c) => kindOf(c) === k);
+  const t1 = sameKind.filter((c) => overlap(c.el, card.el) && near(c, 0.3));
+  const t2 = sameKind.filter((c) => near(c, 0.5));
+  const t3 = base.filter((c) => near(c, 0.6));
+  const tiers = [t1, t2, sameKind, t3, base].slice(START_TIER[difficulty] ?? 1);
+  const used = new Set([card.id]);
+  const picked = [];
+  // Different effect texts only (reprints and functional twins share text).
+  for (const tier of tiers) {
+    for (const c of shuffle(tier.filter((x) => !avoid.has(x.id)))) {
+      if (picked.length >= 3) break;
+      const p = pe(c).toLowerCase();
+      if (used.has(c.id) || seen.has(p)) continue;
+      used.add(c.id); seen.add(p); picked.push(c);
+    }
+    if (picked.length >= 3) break;
+  }
+  return shuffle([card, ...picked]);
+}
+
+// ---------- Leitner scheduling ----------
+// Box 1: back later this session. Box 2: 1 day. 3: 3 days. 4: 7 days. 5: 21 days.
+
+const DAY = 864e5;
+export const BOX_DAYS = { 1: 0, 2: 1, 3: 3, 4: 7, 5: 21 };
+
+export const newFact = () => ({ box: 0, due: 0, right: 0, wrong: 0 });
+
+export function grade(fact, correct, now = Date.now()) {
+  const f = { ...fact };
+  if (correct) { f.right++; f.box = Math.min(5, Math.max(1, f.box) + 1); } else { f.wrong++; f.box = 1; }
+  f.due = now + BOX_DAYS[f.box] * DAY;
+  return f;
+}
+
+export function isDue(rec, now = Date.now()) {
+  if (!rec) return false;
+  return (rec.n && rec.n.box > 0 && rec.n.due <= now) || (rec.e && rec.e.box > 0 && rec.e.due <= now);
+}
+
+export function dueAt(rec) {
+  return Math.min(rec.n?.box ? rec.n.due : Infinity, rec.e?.box ? rec.e.due : Infinity);
+}
+
+// Review: due cards first (oldest first), then new cards up to the daily limit.
+export function buildReviewQueue(pool, progress, length, newAllowed, now = Date.now()) {
+  const due = pool.filter((c) => isDue(progress.get(c.id), now)).sort((a, b) => dueAt(progress.get(a.id)) - dueAt(progress.get(b.id)));
+  const fresh = shuffle(pool.filter((c) => !progress.has(c.id))).slice(0, Math.max(0, newAllowed));
+  return [...due, ...fresh].slice(0, length);
+}
+
+export const buildPracticeQueue = (pool, length) => sample(pool, length);
