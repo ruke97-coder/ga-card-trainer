@@ -80,6 +80,9 @@ try {
     assert.equal(await page.locator('.choice').count(), 4, '4 name choices');
     const alts = await page.locator('.cardwrap img, .artonly img').evaluateAll((els) => els.map((e) => e.alt));
     assert.ok(alts.every((a) => a === ''), 'no alt text that leaks the name');
+    await page.locator('.cardwrap.painted').waitFor({ timeout: 5000 });
+    const origOpacity = await page.locator('.cardwrap img.orig').evaluate((e) => getComputedStyle(e).opacity);
+    assert.equal(origOpacity, '0', 'real card hidden until the reveal');
     if (k === 0) await step('03-name-question');
     await page.locator('.choice').nth(k % 4).click();
     await page.locator('.choice.correct').waitFor();
@@ -88,6 +91,9 @@ try {
     if (await page.locator('.choice.fx').count()) {
       const html = await page.locator('.choices').innerHTML();
       assert.ok(!html.includes('CARDNAME'), 'CARDNAME replaced in effect choices');
+      const answerName = (await page.locator('.answer-line b').textContent()).trim();
+      const choiceText = await page.locator('.choices').innerText();
+      assert.ok(!choiceText.includes(answerName), `answer name "${answerName}" hidden in effect choices`);
       assert.ok(await page.locator('.choice.fx').count() >= 2);
       if (k === 0) await step('04-effect-question');
       await page.locator('.choice.fx').first().click();
@@ -134,11 +140,11 @@ try {
   await step('08-art-only');
   await page.locator('[data-action="quit"]').click();
   await page.getByRole('button', { name: 'Change' }).click();
-  await page.locator('[data-seg="view"][data-value="stats"]').click();
+  await page.locator('[data-seg="view"][data-value="erase"]').click();
   await page.getByRole('button', { name: 'Done' }).click();
   await page.getByRole('button', { name: /Practice/ }).click();
-  await page.locator('.cardwrap img.stats').waitFor();
-  await step('09-art-plus-stats');
+  await page.locator('.cardwrap.painted').waitFor();
+  await step('09-erased-again');
   await page.locator('[data-action="quit"]').click();
 
   // ---- offline reload (service worker + IndexedDB)
