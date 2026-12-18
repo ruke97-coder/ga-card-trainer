@@ -175,6 +175,10 @@ export function grade(fact, correct, now = Date.now()) {
   return f;
 }
 
+// A card is "new" for Review until it has been graded in Review
+// (Practice answers count for stats but don't schedule the card).
+export const isNewRec = (rec) => !rec || ((rec.n?.box ?? 0) === 0 && (rec.e?.box ?? 0) === 0);
+
 export function isDue(rec, now = Date.now()) {
   if (!rec) return false;
   return (rec.n && rec.n.box > 0 && rec.n.due <= now) || (rec.e && rec.e.box > 0 && rec.e.due <= now);
@@ -187,7 +191,7 @@ export function dueAt(rec) {
 // Review: due cards first (oldest first), then new cards up to the daily limit.
 export function buildReviewQueue(pool, progress, length, newAllowed, now = Date.now()) {
   const due = pool.filter((c) => isDue(progress.get(c.id), now)).sort((a, b) => dueAt(progress.get(a.id)) - dueAt(progress.get(b.id)));
-  const fresh = shuffle(pool.filter((c) => !progress.has(c.id))).slice(0, Math.max(0, newAllowed));
+  const fresh = shuffle(pool.filter((c) => isNewRec(progress.get(c.id)))).slice(0, Math.max(0, newAllowed));
   return [...due, ...fresh].slice(0, length);
 }
 

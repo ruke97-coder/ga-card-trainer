@@ -158,7 +158,7 @@ function reviewCounts() {
   let due = 0; let fresh = 0;
   for (const c of p) {
     const r = state.progress.get(c.id);
-    if (!r) fresh++; else if (Q.isDue(r, now)) due++;
+    if (Q.isNewRec(r)) fresh++; else if (Q.isDue(r, now)) due++;
   }
   const newLeft = Math.max(0, state.settings.newPerDay - (state.newToday.date === today() ? state.newToday.count : 0));
   return { pool: p.length, due, fresh: Math.min(fresh, newLeft), freshTotal: fresh };
@@ -409,7 +409,7 @@ async function record(card, nameOk, effectOk) {
   rec.e = apply(rec.e, effectOk);
   rec.last = Date.now();
   state.progress.set(card.id, rec);
-  if (scheduling && !prev) {
+  if (scheduling && Q.isNewRec(prev)) {
     if (state.newToday.date !== today()) state.newToday = { date: today(), count: 0 };
     state.newToday.count++;
     kvSet('newToday', state.newToday).catch(() => {});
