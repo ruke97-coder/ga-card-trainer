@@ -1,0 +1,73 @@
+name: Sync card data and deploy
+
+on:
+  schedule:
+    # Nightly at 11:17 UTC (3:17 am Pacific). The script only does a full pull
+    # once a week; other nights it asks for cards changed since the last sync.
+    - cron: '17 11 * * *'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: 'Force a full pull of every card'
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: sync-and-deploy
+  cancel-in-progress: false
+
+jobs:
+  sync-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Sync card data
+        # If the API is down, keep yesterday's snapshot and still deploy.
+        continue-on-error: true
+        env:
+          SYNC_CONTACT: https://github.com/${{ github.repository }}
+        run: |
+          if [ "${{ inputs.full }}" = "true" ]; then
+            node scripts/sync.mjs --full
+          else
+            node scripts/sync.mjs
+          fi
+
+      - name: Commit new data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
+          git add public/data
+          if git diff --cached --quiet; then
+            echo "No data changes."
+          else
+            git commit -m "Update card data"
+            git push
+          fi
+
+      - name: Check that card data exists
+        run: test -f public/data/cards.json || (echo "No card data yet: run this workflow again once the API is reachable." && exit 1)
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
