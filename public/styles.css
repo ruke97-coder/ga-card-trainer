@@ -89,16 +89,20 @@ details summary { cursor: pointer; min-height: 40px; display: flex; align-items:
 }
 .cardwrap.small { --card-h: min(30vh, calc((100vw - 32px) * 1.4)); }
 .cardwrap.large { --card-h: min(62vh, calc((100vw - 32px) * 1.4)); }
-.cardwrap img.layer { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; user-select: none; -webkit-user-drag: none; }
-.cardwrap img.blur {
-  filter: blur(calc(var(--card-h) * 0.032)) brightness(.7) saturate(.85);
-  transform: scale(1.04);
-  transition: filter .35s ease, transform .35s ease;
-}
-.cardwrap img.sharp { transition: clip-path .35s ease; }
-.cardwrap.revealed img.blur { filter: none; transform: none; }
-.cardwrap.revealed img.sharp { clip-path: inset(0 0 0 0 round 0) !important; }
-.cardwrap.revealed img.stats { display: none; }
+.cardwrap .layer { position: absolute; inset: 0; width: 100%; height: 100%; display: block; user-select: none; -webkit-user-drag: none; }
+/* The real card stays hidden until the reveal; the erased copy shows once painted. */
+.cardwrap img.orig { object-fit: cover; opacity: 0; transition: opacity .45s ease; }
+.cardwrap canvas.erased { opacity: 0; transition: opacity .2s ease; }
+.cardwrap.painted canvas.erased { opacity: 1; }
+.cardwrap.revealed img.orig { opacity: 1; }
+.cardwrap.revealed canvas.erased { opacity: 0; transition: opacity .45s ease; }
+/* Fallback if the image's pixels can't be read: plain covers over the card. */
+.cardwrap .cover { position: absolute; display: none; background: #2a2e37; border-radius: 6px; }
+.cardwrap.fallback img.orig { opacity: 1; }
+.cardwrap.fallback:not(.revealed) .cover { display: block; }
+.cardwrap .cover.c-name { left: 16.8%; top: 3.4%; width: 67.6%; height: 6.6%; }
+.cardwrap .cover.c-text { left: 4.4%; top: 70.3%; width: 91.2%; height: 26%; }
+.cardwrap .cover.c-cost { left: 6%; top: 3.9%; width: 10%; height: 7.1%; border-radius: 50%; }
 .cardwrap.missing::after {
   content: "Card image unavailable"; position: absolute; inset: 0; display: grid; place-items: center;
   color: var(--muted); font-size: 14px; text-align: center; padding: 16px;
@@ -106,7 +110,6 @@ details summary { cursor: pointer; min-height: 40px; display: flex; align-items:
 
 .artonly { position: relative; overflow: hidden; border-radius: 10px; align-self: center; width: min(100%, calc(var(--card-h) * 1.1)); background: #000; flex: none; }
 .artonly img { display: block; }
-.artonly.revealed { display: none; }
 
 .prompt { font-weight: 700; font-size: 17px; text-align: center; }
 .answer-line { text-align: center; font-size: 15px; }
@@ -149,3 +152,5 @@ details summary { cursor: pointer; min-height: 40px; display: flex; align-items:
   .choice .key { display: inline-block; opacity: .5; margin-right: 8px; font-size: 13px; }
   button:hover { border-color: #3c4250; }
 }
+
+.redact { display: inline-block; background: #2b303a; color: #8f97a5; border-radius: 4px; padding: 0 6px; font-size: .82em; font-style: normal; font-weight: 600; letter-spacing: .02em; line-height: 1.5; }

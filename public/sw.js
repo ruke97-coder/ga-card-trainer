@@ -1,6 +1,6 @@
 // Service worker: offline app shell + cache-first card images.
 // Bump SHELL_VERSION when app files change so phones pick up the new version.
-const SHELL_VERSION = 'shell-v3';
+const SHELL_VERSION = 'shell-v4';
 const IMAGE_CACHE = 'card-images-v1';
 const MAX_IMAGES = 4000;
 
@@ -13,6 +13,7 @@ const SHELL = [
   './js/quiz.js',
   './js/effect.js',
   './js/store.js',
+  './js/eraser.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
 ];
