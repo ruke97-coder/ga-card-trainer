@@ -30,6 +30,9 @@ export const ART_WINDOWS = {
 export const STATS_WINDOW = { top: 90, right: 3.5, bottom: 4.5, left: 40 };
 
 export const artWindow = (c) => ART_WINDOWS[kindOf(c)] || ART_WINDOWS.default;
+
+// Ultra Rare (5) and promo/collector printings (6+) are full-art.
+export const isFullArt = (ed) => ed.r >= 5;
 export const insetCss = (w) => `inset(${w.top}% ${w.right}% ${w.bottom}% ${w.left}% round 2%)`;
 
 // ---------- sets ----------
@@ -47,9 +50,11 @@ export function quizEdition(card, setFilter, setDates) {
     const inSet = eds.filter((e) => setFilter.has(setKey(e.p)));
     if (inSet.length) pool = inSet;
   }
+  // Common to Super Rare use the standard frame; Ultra Rare and promos are full-art.
+  const framed = pool.filter((e) => normal(e) && e.r <= 4);
   const good = pool.filter(normal);
   const pick = (list) => list.find((e) => e.d) || [...list].sort((a, b) => (setDates[setKey(b.p)] || '').localeCompare(setDates[setKey(a.p)] || ''))[0];
-  return (good.length && pick(good)) || pick(pool) || eds[0] || card.ed[0];
+  return (framed.length && pick(framed)) || (good.length && pick(good)) || pick(pool) || eds[0] || card.ed[0];
 }
 
 // ---------- pool ----------
@@ -63,7 +68,6 @@ export const DEFAULT_SETTINGS = {
   tier: 'any',          // any | recent | meta
   elements: [],
   view: 'erase',        // erase | art
-  difficulty: 'normal', // easy | normal | hard
   length: 20,
   newPerDay: 20,
   haptics: true,
@@ -166,11 +170,18 @@ export function effectChoices(card, all, difficulty, avoid = new Set()) {
       + 2 * (1 - Math.min(1, Math.abs(pe(c).length - len) / len))
       - (g.labels.size && !f.labels.size ? 1 : 0);
   };
-  const tiers = [[], [], [], [], []];
+  // Same element set first (this also matches Exalted). If there aren't
+  // enough, fall back to cards with the same Exalted status.
+  const elKey = (c) => [...c.el].sort().join('+');
+  const exalted = (c) => c.el.includes('EXALTED');
+  const mineEl = elKey(card); const mineEx = exalted(card);
+  const tiers = [[], [], [], [], [], [], [], [], [], []];
   for (const c of all) {
     if (c.id === card.id || !c.fx) continue;
+    if (exalted(c) !== mineEx) continue;
     if (seen.has(pe(c).toLowerCase())) continue;
-    tiers[tierOf(c)].push({ c, s: score(c) + Math.random() * 0.5 });
+    const t = tierOf(c) + (elKey(c) === mineEl ? 0 : 5);
+    tiers[t].push({ c, s: score(c) + Math.random() * 0.5 });
   }
   const K = TOP_K[difficulty] ?? 10;
   const picked = [];

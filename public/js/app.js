@@ -235,10 +235,7 @@ function renderSetup() {
     <section class="panel">
       <h3>How cards are shown</h3>
       <div class="seg">${seg('view', 'erase', 'Card, text erased')}${seg('view', 'art', 'Art only')}</div>
-      <p class="muted small">Card, text erased hides the name, cost, rules text and stats but keeps the frame, element and type line.</p>
-      <h3>Wrong answers</h3>
-      <div class="seg">${seg('difficulty', 'easy', 'Easy')}${seg('difficulty', 'normal', 'Normal')}${seg('difficulty', 'hard', 'Hard')}</div>
-      <p class="muted small">Hard picks wrong answers from cards of the same type, element and class.</p>
+      <p class="muted small">Card, text erased hides the name, cost, rules text and stats but keeps the frame, element and type line. Full-art printings get boxes instead.</p>
       <h3>Session length</h3>
       <div class="seg">${seg('length', 10, '10')}${seg('length', 20, '20')}${seg('length', 40, '40')}</div>
       <h3>New cards per day</h3>
@@ -273,7 +270,7 @@ async function startSession(mode) {
 
 function currentCard() { return state.session.queue[state.session.i]; }
 
-function cardVisual(card, cls = '') {
+function cardVisual(card, cls = '', { keepName = false } = {}) {
   const s = state.settings;
   const setFilter = s.sets.length ? new Set(s.sets) : null;
   const ed = Q.quizEdition(card, setFilter, state.setDates);
@@ -291,7 +288,7 @@ function cardVisual(card, cls = '') {
   }
   const kind = Q.kindOf(card);
   const eraseKind = kind === 'champion' || kind === 'token' || kind === 'mastery' ? kind : 'default';
-  return `<div class="cardwrap ${cls}" data-erase="${url}" data-kind="${eraseKind}">
+  return `<div class="cardwrap ${cls}" data-erase="${url}" data-kind="${eraseKind}" data-fullart="${Q.isFullArt(ed) ? 1 : 0}" data-keepname="${keepName ? 1 : 0}">
     <img class="layer orig" src="${url}" crossorigin="anonymous" alt="" draggable="false" onerror="this.parentElement.classList.add('missing')">
     <canvas class="layer erased" width="500" height="700"></canvas>
     <div class="cover c-name"></div><div class="cover c-text"></div><div class="cover c-cost"></div>
@@ -304,7 +301,10 @@ function paintCards() {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      const ok = eraseCard(img, wrap.querySelector('canvas'), wrap.dataset.kind);
+      const ok = eraseCard(img, wrap.querySelector('canvas'), wrap.dataset.kind, {
+        fullArt: wrap.dataset.fullart === '1',
+        keepName: wrap.dataset.keepname === '1',
+      });
       wrap.classList.add(ok ? 'painted' : 'fallback');
       resolve();
     };
@@ -338,8 +338,8 @@ function showQuestion() {
   const avoid = state.lastWrong.get(card.id) || new Set();
   ss.step = 'name';
   ss.nameOk = null; ss.effectOk = null;
-  ss.nameChoices = Q.nameChoices(card, state.cards, state.settings.difficulty, avoid);
-  ss.fxChoices = card.fx ? Q.effectChoices(card, state.cards, state.settings.difficulty, avoid) : null;
+  ss.nameChoices = Q.nameChoices(card, state.cards, 'hard', avoid);
+  ss.fxChoices = card.fx ? Q.effectChoices(card, state.cards, 'hard', avoid) : null;
   state.lastWrong.set(card.id, new Set([...ss.nameChoices, ...(ss.fxChoices || [])].map((c) => c.id).filter((id) => id !== card.id)));
   app.innerHTML = `
     ${header()}
@@ -381,7 +381,7 @@ function showEffectStep() {
   ss.step = 'effect';
   app.innerHTML = `
     ${header()}
-    ${cardVisual(card, 'small')}
+    ${cardVisual(card, 'small', { keepName: true })}
     <p class="answer-line">${ss.nameOk ? '✓' : '✗'} It's <b>${esc(card.n)}</b></p>
     <p class="prompt">What does it do?</p>
     <div class="choices">${ss.fxChoices.map((c, k) => `<button class="choice fx" data-choice="${k}">${renderEffect(c.fx, null, [...namesOf(c), ...namesOf(card)])}</button>`).join('')}</div>`;
@@ -400,7 +400,7 @@ async function showReveal() {
   app.innerHTML = `
     ${header()}
     <div class="reveal">
-      ${cardVisual(card, 'large')}
+      ${cardVisual(card, 'large', { keepName: true })}
       <div class="results">${res('Name', ss.nameOk)}${res('Effect', ss.effectOk)}</div>
       <div class="name">${esc(card.n)}</div>
       <div class="fxbox">${renderEffect(card.fx, card.n)}</div>

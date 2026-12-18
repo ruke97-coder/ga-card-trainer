@@ -29,8 +29,16 @@ export const ERASE_TEMPLATES = {
   // Token layouts vary (text box starts 77-84% down), so start higher;
   // on some tokens this also clears the type line's words.
   token: { name: NAME, circles: [COST], text: { x: 20, y: 538, w: 460, h: 119 }, stats: STAT_SLOTS },
-  // Masteries are full-art with text over the lower art: darken that band.
-  mastery: { dim: [{ x: 20, y: 380, w: 460, h: 228 }, { x: 20, y: 606, w: 460, h: 66 }] },
+  // Masteries are full-art: name at the bottom, text over the lower art.
+  mastery: { nameBox: { x: 20, y: 606, w: 460, h: 66 }, boxes: [{ x: 20, y: 380, w: 460, h: 228 }] },
+};
+
+// Full-art printings (Ultra Rare and promos) print the name and rules text over
+// the art, so those are covered with boxes; cost and level digits are still
+// cleaned from their circles, which sit in the usual place.
+const FULL_ART = {
+  nameBox: { x: 84, y: 22, w: 340, h: 50 },
+  boxes: [{ x: 20, y: 468, w: 460, h: 197 }], // type line, rules text, flavour and stats
 };
 
 const lum = (d, i) => 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
@@ -184,9 +192,28 @@ function hasPill(data, slot) {
 
 const inRect = (r, x, y) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 
+function drawBox(g, img, reg) {
+  const r = 10;
+  g.save();
+  g.beginPath();
+  g.moveTo(reg.x + r, reg.y);
+  g.arcTo(reg.x + reg.w, reg.y, reg.x + reg.w, reg.y + reg.h, r);
+  g.arcTo(reg.x + reg.w, reg.y + reg.h, reg.x, reg.y + reg.h, r);
+  g.arcTo(reg.x, reg.y + reg.h, reg.x, reg.y, r);
+  g.arcTo(reg.x, reg.y, reg.x + reg.w, reg.y, r);
+  g.closePath();
+  g.clip();
+  g.filter = 'blur(14px)'; g.drawImage(img, 0, 0, W, H); g.filter = 'none';
+  g.fillStyle = 'rgba(14,16,22,0.82)'; g.fillRect(reg.x, reg.y, reg.w, reg.h);
+  g.strokeStyle = 'rgba(255,255,255,0.18)'; g.lineWidth = 2; g.stroke();
+  g.restore();
+}
+
 // Draws the erased card onto `canvas`. Returns false if the image pixels
 // can't be read (no CORS), so the caller can fall back to another view.
-export function eraseCard(img, canvas, kind) {
+// opts.keepName: leave the name visible (after the name question).
+// opts.fullArt: the printing is full-art; cover name and text with boxes.
+export function eraseCard(img, canvas, kind, opts = {}) {
   canvas.width = W;
   canvas.height = H;
   const g = canvas.getContext('2d');
@@ -194,16 +221,8 @@ export function eraseCard(img, canvas, kind) {
   let imageData;
   try { imageData = g.getImageData(0, 0, W, H); } catch { return false; }
   const data = imageData.data;
-  const t = ERASE_TEMPLATES[kind] || ERASE_TEMPLATES.default;
-
-  if (t.dim) {
-    for (const reg of t.dim) {
-      g.save(); g.beginPath(); g.rect(reg.x, reg.y, reg.w, reg.h); g.clip();
-      g.filter = 'blur(12px)'; g.drawImage(img, 0, 0, W, H); g.filter = 'none';
-      g.fillStyle = 'rgba(12,14,20,0.85)'; g.fillRect(reg.x, reg.y, reg.w, reg.h); g.restore();
-    }
-    return true;
-  }
+  const base = ERASE_TEMPLATES[kind] || ERASE_TEMPLATES.default;
+  const t = opts.fullArt && kind !== 'mastery' ? { ...FULL_ART, circles: base.circles } : base;
 
   // Stat pills: erase light marks (digits, icons) inside each pill present.
   const pills = (t.stats || []).filter((slot) => hasPill(data, slot));
@@ -220,7 +239,7 @@ export function eraseCard(img, canvas, kind) {
     };
     eraseInk(data, p, inside, { threshold: 70, strong: 120, maxW: 80, maxH: 40, grow: 1, keepEdge: false });
   }
-  if (t.name) eraseInk(data, t.name, () => true, { maxW: 330, maxH: 44 });
+  if (t.name && !opts.keepName) eraseInk(data, t.name, () => true, { maxW: 330, maxH: 44 });
   for (const c of t.circles || []) {
     const box = { x: Math.floor(c.cx - c.r), y: Math.floor(c.cy - c.r), w: Math.ceil(c.r * 2) + 1, h: Math.ceil(c.r * 2) + 1 };
     const d2 = (x, y) => (x - c.cx) ** 2 + (y - c.cy) ** 2;
@@ -230,5 +249,7 @@ export function eraseCard(img, canvas, kind) {
     });
   }
   g.putImageData(imageData, 0, 0);
+  for (const b of t.boxes || []) drawBox(g, img, b);
+  if (t.nameBox && !opts.keepName) drawBox(g, img, t.nameBox);
   return true;
 }
