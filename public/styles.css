@@ -9,7 +9,8 @@
   --good: #3ccf7a;
   --bad: #ff6464;
   --radius: 12px;
-  --card-h: min(50vh, calc((100vw - 32px) * 1.4));
+  --card-scale: 1; /* set by the card size slider */
+  --card-h: calc(min(50vh, (100vw - 32px) * 1.4) * var(--card-scale));
   color-scheme: dark;
 }
 
@@ -81,13 +82,17 @@ details summary { cursor: pointer; min-height: 40px; display: flex; align-items:
 .progress > div { height: 100%; background: var(--accent); transition: width .25s; }
 .qhead { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--muted); }
 
+.sizer { margin: -8px 0; display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--muted); }
+.sizer input { flex: 1; min-width: 0; height: 40px; margin: 0; accent-color: var(--accent); cursor: pointer; touch-action: pan-y; }
+.sizer output { min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
+
 .cardwrap {
   position: relative; align-self: center; flex: none;
   height: var(--card-h); aspect-ratio: 5 / 7;
   border-radius: 4%; overflow: hidden; background: #000;
-  transition: height .3s ease;
 }
-.cardwrap.small { --card-h: min(30vh, calc((100vw - 32px) * 1.4)); }
+/* Effect question: at most 30vh, and never bigger than the size chosen. */
+.cardwrap.small { height: min(30vh, var(--card-h)); }
 .cardwrap.large { --card-h: min(62vh, calc((100vw - 32px) * 1.4)); }
 .cardwrap .layer { position: absolute; inset: 0; width: 100%; height: 100%; display: block; user-select: none; -webkit-user-drag: none; }
 /* The real card stays hidden until the reveal; the erased copy shows once painted. */
