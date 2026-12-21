@@ -1,10 +1,11 @@
 // UI test on a Pixel 7-sized Chrome: home, setup toggles, practice and
 // review flows, stats, offline reload. Card images are replaced by
 // test/placeholder.jpg because the test machine can't reach the API.
-// Usage: node test/make-fixture.mjs /tmp/site && node test/ui.test.mjs /tmp/site /tmp/shots
+// Rebuilds the test site from public/ on every run, so it always tests the current code.
+// Usage: node test/ui.test.mjs [site folder] [screenshot folder]
 import { createRequire } from 'node:module';
 const { chromium, devices } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || 'playwright');
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { readFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -14,6 +15,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const site = process.argv[2] || '/tmp/site';
 const shots = process.argv[3] || '/tmp/shots';
 await mkdir(shots, { recursive: true });
+execFileSync('node', [path.join(root, 'test', 'make-fixture.mjs'), site], { stdio: 'inherit' });
 const PORT = 8123;
 const server = spawn('python3', ['-m', 'http.server', String(PORT), '--directory', site], { stdio: 'ignore' });
 await new Promise((r) => setTimeout(r, 800));
@@ -84,6 +86,19 @@ try {
     const origOpacity = await page.locator('.cardwrap img.orig').evaluate((e) => getComputedStyle(e).opacity);
     assert.equal(origOpacity, '0', 'real card hidden until the reveal');
     if (k === 0) await step('03-name-question');
+    if (k === 0) { // card size slider
+      const h = async () => (await page.locator('.cardwrap').boundingBox()).height;
+      const full = await h();
+      const y = (await page.locator('#card-size').boundingBox()).y;
+      await page.locator('#card-size').fill('15');
+      assert.ok(Math.abs((await h()) / full - 0.15) < 0.01, 'slider shrinks the card to 15%');
+      assert.equal((await page.locator('#card-size').boundingBox()).y, y, 'slider stays put while the card shrinks');
+      await step('03b-smallest');
+      await page.locator('#card-size').fill('40');
+      assert.ok(Math.abs((await h()) / full - 0.4) < 0.01, '40%');
+      await step('03c-40pct');
+    }
+    if (k > 0) assert.equal(await page.locator('#card-size').inputValue(), '40', 'size kept for the next card');
     await page.locator('.choice').nth(k % 4).click();
     await page.locator('.choice.correct').waitFor();
     // effect step (or straight to reveal for cards with no text)
@@ -95,10 +110,12 @@ try {
       const choiceText = await page.locator('.choices').innerText();
       assert.ok(!choiceText.includes(answerName), `answer name "${answerName}" hidden in effect choices`);
       assert.ok(await page.locator('.choice.fx').count() >= 2);
+      assert.ok((await page.locator('.cardwrap').boundingBox()).height < 839 * 0.5 * 0.4 + 2, 'effect step keeps the chosen size');
       if (k === 0) await step('04-effect-question');
       await page.locator('.choice.fx').first().click();
     }
     await page.locator('.reveal .name').waitFor();
+    assert.ok((await page.locator('.cardwrap').boundingBox()).height > 300, 'reveal shows the full-size card');
     if (k === 0) { await page.waitForTimeout(500); await step('05-reveal'); }
     await page.getByRole('button', { name: 'Next' }).click();
   }
@@ -137,6 +154,7 @@ try {
   await page.getByRole('button', { name: /Practice/ }).click();
   await page.locator('.artonly').waitFor();
   await page.waitForTimeout(300);
+  assert.equal(await page.locator('#card-size').inputValue(), '40', 'size saved between sessions');
   await step('08-art-only');
   await page.locator('[data-action="quit"]').click();
   await page.getByRole('button', { name: 'Change' }).click();
@@ -152,6 +170,8 @@ try {
   await context.setOffline(true);
   await page.reload();
   await page.getByRole('button', { name: /Review/ }).waitFor({ timeout: 8000 });
+  await page.getByRole('button', { name: /Practice/ }).click();
+  assert.equal(await page.locator('#card-size').inputValue(), '40', 'size survives a reload');
   await step('10-offline-home');
   await context.setOffline(false);
 
