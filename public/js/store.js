@@ -26,7 +26,9 @@ function tx(store, mode, fn) {
     const t = db.transaction(store, mode);
     const s = t.objectStore(store);
     let result;
-    Promise.resolve(fn(s)).then((r) => { result = r; });
+    try {
+      Promise.resolve(fn(s)).then((r) => { result = r; });
+    } catch (err) { t.abort(); reject(err); return; } // undo everything in this step
     t.oncomplete = () => resolve(result);
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error);
@@ -44,5 +46,6 @@ export const kvDel = (key) => tx('kv', 'readwrite', (s) => { s.delete(key); });
 
 export const progressAll = () => tx('progress', 'readonly', (s) => reqP(s.getAll()));
 export const progressPut = (rec) => tx('progress', 'readwrite', (s) => { s.put(rec); });
-export const progressPutMany = (recs) => tx('progress', 'readwrite', (s) => { recs.forEach((r) => s.put(r)); });
+// Swap in a whole new set of records, or change nothing if any of them fails.
+export const progressReplace = (recs) => tx('progress', 'readwrite', (s) => { s.clear(); recs.forEach((r) => s.put(r)); });
 export const progressClear = () => tx('progress', 'readwrite', (s) => { s.clear(); });

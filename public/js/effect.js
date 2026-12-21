@@ -48,6 +48,23 @@ function censor(text, names) {
   return s;
 }
 
+// **bold**, *italic* and mixes such as ***Label* - more bold:** Each run of
+// asterisks switches styles on or off; anything left open ends with the paragraph.
+function emphasis(text) {
+  let bold = false; let italic = false;
+  const parts = text.split(/(\*+)/);
+  let out = '';
+  for (const part of parts) {
+    if (/^\*+$/.test(part)) {
+      if (Math.floor(part.length / 2) % 2) bold = !bold; // **** ends one bold and starts the next
+      if (part.length % 2) italic = !italic;
+    } else if (part) {
+      out += `${bold ? '<b>' : ''}${italic ? '<i>' : ''}${part}${italic ? '</i>' : ''}${bold ? '</b>' : ''}`;
+    }
+  }
+  return out;
+}
+
 // fx: effect template. selfName: the card's own name for CARDNAME (null = "this card").
 // hide: names to redact (used in effect questions).
 export function renderEffect(fx, selfName = null, hide = []) {
@@ -61,9 +78,8 @@ export function renderEffect(fx, selfName = null, hide = []) {
     if (/^[A-Z]+$/.test(inner.trim())) return `<span class="ic">${inner.trim().toLowerCase()}</span>`;
     return `<span class="bubble">${inner}</span>`;
   });
-  s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/\*([^*]+)\*/g, '<i>$1</i>');
   s = s.split(REDACT).join('<span class="redact" title="name hidden">name</span>');
-  return s.split(/\n{2,}/).map((p) => `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
+  return s.split(/\n{2,}/).map((p) => `<p>${emphasis(p).replace(/\n/g, '<br>')}</p>`).join('');
 }
 
 // Structural features of an effect, used to pick look-alike wrong answers.

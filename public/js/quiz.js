@@ -107,31 +107,37 @@ const overlap = (a, b) => a.some((x) => b.includes(x));
 const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
 // Memoised plain-text effect (computed once per card).
 const pe = (c) => (c._plain ??= plainEffect(c.fx));
+const nn = (c) => (c._name ??= norm(c.n));
 
 // ---------- wrong answers ----------
 
 const START_TIER = { hard: 0, normal: 1, easy: 2 };
 
 // Fill `need` slots from tier lists, closest tier first, then widen.
+// `used` holds names, because different cards can share one ("Nameless Champion").
 function fillFromTiers(tiers, need, used) {
   const picked = [];
   for (const tier of tiers) {
     if (picked.length >= need) break;
-    const fresh = tier.filter((c) => !used.has(c.id));
-    for (const c of sample(fresh, need - picked.length)) { picked.push(c); used.add(c.id); }
+    for (const c of shuffle(tier)) {
+      if (picked.length >= need) break;
+      const name = nn(c);
+      if (used.has(name)) continue;
+      picked.push(c); used.add(name);
+    }
   }
   return picked;
 }
 
 export function nameChoices(card, all, difficulty, avoid = new Set()) {
   const k = kindOf(card);
-  const n = norm(card.n);
-  const base = all.filter((c) => c.id !== card.id && norm(c.n) !== n);
+  const n = nn(card);
+  const base = all.filter((c) => c.id !== card.id && nn(c) !== n);
   const sameKind = base.filter((c) => kindOf(c) === k);
   const sameEl = sameKind.filter((c) => overlap(c.el, card.el));
   const t1 = sameEl.filter((c) => overlap(c.c, card.c) && (k !== 'champion' || Math.abs((c.lv ?? 0) - (card.lv ?? 0)) <= 1));
   const tiers = [t1, sameEl, sameKind, base].slice(START_TIER[difficulty] ?? 1);
-  const used = new Set([card.id]);
+  const used = new Set([n]);
   // Avoid repeating last time's wrong answers for this card when we can.
   const firstPass = fillFromTiers(tiers.map((t) => t.filter((c) => !avoid.has(c.id))), 3, used);
   const rest = firstPass.length < 3 ? fillFromTiers(tiers, 3 - firstPass.length, used) : [];
@@ -212,9 +218,15 @@ export const BOX_DAYS = { 1: 0, 2: 1, 3: 3, 4: 7, 5: 21 };
 
 export const newFact = () => ({ box: 0, due: 0, right: 0, wrong: 0 });
 
+// A right answer only moves up a box when that fact was due. A card comes back
+// early when its other fact was missed, and that shouldn't count as learning.
 export function grade(fact, correct, now = Date.now()) {
   const f = { ...fact };
-  if (correct) { f.right++; f.box = Math.min(5, Math.max(1, f.box) + 1); } else { f.wrong++; f.box = 1; }
+  if (correct) {
+    f.right++;
+    if (f.box > 0 && f.due > now) return f;
+    f.box = Math.min(5, Math.max(1, f.box) + 1);
+  } else { f.wrong++; f.box = 1; }
   f.due = now + BOX_DAYS[f.box] * DAY;
   return f;
 }

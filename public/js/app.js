@@ -1,15 +1,16 @@
 // GA Card Trainer: screens and session flow.
 
-import { kvGet, kvSet, progressAll, progressPut, progressClear, progressPutMany } from './store.js';
+import { kvGet, kvSet, progressAll, progressPut, progressClear, progressReplace } from './store.js';
 import { renderEffect, namesOf } from './effect.js';
-import { eraseCard } from './eraser.js';
+import { erased, erasedNow } from './painter.js';
 import * as Q from './quiz.js';
 
 const DAY = 864e5;
 const app = document.getElementById('app');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const fmt = (n) => Number(n).toLocaleString();
-const today = () => new Date().toISOString().slice(0, 10);
+// The date where the person is, so daily limits reset at their midnight.
+const today = () => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-'); };
 
 const state = {
   snapshot: null,
@@ -25,6 +26,7 @@ const state = {
   newToday: { date: today(), count: 0 },
   status: '',
   statusWarn: false,
+  noStorage: false, // browser storage is blocked: play works, nothing is saved
   view: 'home',
   session: null,
   lastWrong: new Map(), // card id -> Set of distractor ids used last time
@@ -48,8 +50,7 @@ async function boot() {
     if (newToday && newToday.date === today()) state.newToday = newToday;
     if (snap) { prepare(snap); state.version = version || null; }
   } catch (err) {
-    state.status = `Storage unavailable (${err.message}). Progress won't be saved.`;
-    state.statusWarn = true;
+    state.noStorage = true;
   }
   renderHome();
   checkForUpdate(false);
@@ -90,14 +91,18 @@ async function checkForUpdate(force) {
   try {
     setStatus(state.snapshot ? 'Checking for new card data…' : 'Downloading card data…');
     const m = await fetch('data/manifest.json', { cache: 'no-store' }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); });
-    await kvSet('lastCheck', Date.now());
-    if (state.snapshot && state.version === m.version) { setStatus(dataLine()); return; }
+    if (state.snapshot && state.version === m.version) { await kvSet('lastCheck', Date.now()).catch(() => {}); setStatus(dataLine()); return; }
     setStatus(`Downloading card data (${Math.round((m.bytes || 0) / 1024)} KB)…`);
     const snap = await fetch('data/cards.json', { cache: 'no-store' }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); });
-    await kvSet('snapshot', snap);
-    await kvSet('version', m.version);
+    if (!snap.cards?.length) throw new Error('the card list is empty');
     state.version = m.version;
     prepare(snap);
+    // Counts as checked only once the new data is stored; otherwise try again next time.
+    try {
+      await kvSet('snapshot', snap);
+      await kvSet('version', m.version);
+      await kvSet('lastCheck', Date.now());
+    } catch { /* storage full or blocked: this visit still works */ }
     setStatus(dataLine());
     if (state.view === 'home' || state.view === 'setup') rerender();
   } catch (err) {
@@ -107,7 +112,7 @@ async function checkForUpdate(force) {
 }
 
 const dataDate = () => (state.snapshot ? new Date(state.snapshot.generatedAt).toLocaleDateString() : 'never');
-const dataLine = () => `${fmt(state.cards.length)} cards · data from ${dataDate()}`;
+const dataLine = () => `${fmt(state.cards.length)} cards · data from ${dataDate()}${state.noStorage ? ". Your browser is blocking storage, so progress won't be saved." : ''}`;
 
 function setStatus(text, warn = false) {
   state.status = text;
@@ -139,7 +144,9 @@ function go(view) {
 window.addEventListener('popstate', () => {
   if (state.view === 'quiz' && state.session && !state.session.done) {
     if (!confirm('Leave this session? Answers so far are saved.')) { history.pushState({ view: 'quiz' }, ''); return; }
+    recordPartial();
   }
+  clearTimeout(state.session?.timer);
   state.session = null;
   renderHome();
 });
@@ -271,7 +278,7 @@ async function startSession(mode) {
   } else {
     queue = Q.buildPracticeQueue(p, state.settings.length);
   }
-  state.session = { mode, queue, i: 0, total: queue.length, requeued: new Set(), log: [], done: false };
+  state.session = { mode, queue, i: 0, total: queue.length, requeued: new Set(), log: [], done: false, quietUntil: 0 };
   go('quiz');
   showQuestion();
 }
@@ -295,7 +302,7 @@ function cardVisual(card, cls = '', { keepName = false } = {}) {
         onerror="this.parentElement.classList.add('missing')"></div>`;
   }
   const kind = Q.kindOf(card);
-  const eraseKind = kind === 'champion' || kind === 'token' || kind === 'mastery' ? kind : 'default';
+  const eraseKind = ['champion', 'token', 'mastery'].includes(kind) ? kind : 'default';
   return `<div class="cardwrap ${cls}" data-erase="${url}" data-kind="${eraseKind}" data-fullart="${Q.isFullArt(ed) ? 1 : 0}" data-keepname="${keepName ? 1 : 0}">
     <img class="layer orig" src="${url}" crossorigin="anonymous" alt="" draggable="false" onerror="this.parentElement.classList.add('missing')">
     <canvas class="layer erased" width="500" height="700"></canvas>
@@ -303,31 +310,43 @@ function cardVisual(card, cls = '', { keepName = false } = {}) {
   </div>`;
 }
 
-// Paint the erased version of each card on screen. Resolves when done.
-function paintCards() {
-  const jobs = [...app.querySelectorAll('.cardwrap[data-erase]:not(.painted):not(.fallback)')].map((wrap) => new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      const ok = eraseCard(img, wrap.querySelector('canvas'), wrap.dataset.kind, {
-        fullArt: wrap.dataset.fullart === '1',
-        keepName: wrap.dataset.keepname === '1',
-      });
-      wrap.classList.add(ok ? 'painted' : 'fallback');
-      resolve();
-    };
-    img.onerror = () => { wrap.classList.add('missing'); resolve(); };
-    img.src = wrap.dataset.erase;
-  }));
-  return Promise.all(jobs);
+// How to erase a card on screen, or one that's coming up.
+const wrapJob = (wrap) => [wrap.dataset.erase, wrap.dataset.kind, { fullArt: wrap.dataset.fullart === '1', keepName: wrap.dataset.keepname === '1' }];
+function cardJob(card, keepName) {
+  const ed = Q.quizEdition(card, state.settings.sets.length ? new Set(state.settings.sets) : null, state.setDates);
+  const kind = Q.kindOf(card);
+  return [Q.imageUrl(ed.i), ['champion', 'token', 'mastery'].includes(kind) ? kind : 'default', { fullArt: Q.isFullArt(ed), keepName }];
 }
 
-function prefetchNext() {
-  const { queue, i } = state.session;
-  const setFilter = state.settings.sets.length ? new Set(state.settings.sets) : null;
+function paint(wrap, picture) {
+  if (typeof picture === 'string') { wrap.classList.add(picture); return; }
+  wrap.querySelector('canvas').getContext('2d').drawImage(picture, 0, 0);
+  wrap.classList.add('painted');
+}
+
+// Paint the erased version of each card on screen. Resolves when done.
+function paintCards() {
+  return Promise.all([...app.querySelectorAll('.cardwrap[data-erase]:not(.painted):not(.fallback)')].map(async (wrap) => {
+    const job = wrapJob(wrap);
+    const ready = erasedNow(...job);
+    if (ready) { wrap.classList.add('ready'); paint(wrap, ready); return; }
+    const picture = await erased(...job);
+    if (wrap.isConnected) paint(wrap, picture);
+  }));
+}
+
+// While a question is being read: erase this card for its next step, then the
+// next card, and download the two after that.
+async function prepareAhead() {
+  const ss = state.session;
+  const { queue, i } = ss;
+  const still = () => state.session === ss && ss.i === i;
+  await erased(...cardJob(queue[i], true));
+  if (!still()) return;
+  if (queue[i + 1] && state.settings.view !== 'art') await erased(...cardJob(queue[i + 1], false));
   for (const c of queue.slice(i + 1, i + 4)) {
-    const ed = Q.quizEdition(c, setFilter, state.setDates);
-    fetch(Q.imageUrl(ed.i), { mode: 'cors' }).catch(() => {});
+    if (!still()) return;
+    await fetch(cardJob(c, false)[0], { mode: 'cors' }).then((r) => r.blob()).catch(() => {});
   }
 }
 
@@ -352,7 +371,7 @@ function showQuestion() {
   const card = currentCard();
   const avoid = state.lastWrong.get(card.id) || new Set();
   ss.step = 'name';
-  ss.nameOk = null; ss.effectOk = null;
+  ss.nameOk = null; ss.effectOk = null; ss.recorded = false;
   ss.nameChoices = Q.nameChoices(card, state.cards, 'hard', avoid);
   ss.fxChoices = card.fx ? Q.effectChoices(card, state.cards, 'hard', avoid) : null;
   state.lastWrong.set(card.id, new Set([...ss.nameChoices, ...(ss.fxChoices || [])].map((c) => c.id).filter((id) => id !== card.id)));
@@ -362,8 +381,7 @@ function showQuestion() {
     ${cardVisual(card)}
     <p class="prompt">What's this card called?</p>
     <div class="choices">${ss.nameChoices.map((c, k) => `<button class="choice" data-choice="${k}"><span class="key">${k + 1}</span>${esc(c.n)}</button>`).join('')}</div>`;
-  paintCards();
-  prefetchNext();
+  paintCards().then(() => { if (state.session === ss) prepareAhead(); });
 }
 
 function vibrate() { if (state.settings.haptics && navigator.vibrate) navigator.vibrate(40); }
@@ -372,7 +390,7 @@ function answer(k) {
   const ss = state.session;
   const card = currentCard();
   const buttons = [...app.querySelectorAll('.choice')];
-  if (!buttons.length || buttons[0].disabled) return;
+  if (!buttons.length || buttons[0].disabled || performance.now() < ss.quietUntil) return;
   const list = ss.step === 'name' ? ss.nameChoices : ss.fxChoices;
   const ok = list[k].id === card.id;
   buttons.forEach((b, j) => {
@@ -384,10 +402,10 @@ function answer(k) {
   if (!ok) vibrate();
   if (ss.step === 'name') {
     ss.nameOk = ok;
-    setTimeout(() => (card.fx ? showEffectStep() : showReveal()), ok ? 550 : 1100);
+    ss.timer = setTimeout(() => (card.fx ? showEffectStep() : showReveal()), ok ? 550 : 1100);
   } else {
     ss.effectOk = ok;
-    setTimeout(showReveal, ok ? 550 : 1300);
+    ss.timer = setTimeout(showReveal, ok ? 550 : 1300);
   }
 }
 
@@ -438,6 +456,7 @@ async function showReveal() {
 
 async function record(card, nameOk, effectOk) {
   const ss = state.session;
+  ss.recorded = true;
   ss.log.push({ id: card.id, nameOk, effectOk });
   const prev = state.progress.get(card.id);
   const rec = prev ? { ...prev } : { id: card.id, n: Q.newFact(), e: Q.newFact() };
@@ -464,8 +483,15 @@ async function record(card, nameOk, effectOk) {
   }
 }
 
+// Leaving partway through a card: keep what was answered.
+function recordPartial() {
+  const ss = state.session;
+  if (!ss.recorded && ss.nameOk != null) record(currentCard(), ss.nameOk, ss.effectOk);
+}
+
 function next() {
   state.session.i++;
+  state.session.quietUntil = performance.now() + 350; // ignore the second tap of a double tap
   showQuestion();
   window.scrollTo(0, 0);
 }
@@ -473,9 +499,10 @@ function next() {
 function finishSession() {
   const ss = state.session;
   ss.done = true;
+  ss.step = 'done';
   const named = ss.log.filter((l) => l.nameOk != null);
   const fxd = ss.log.filter((l) => l.effectOk != null);
-  const missed = [...new Set(ss.log.filter((l) => l.nameOk === false || l.effectOk === false).map((l) => l.id))].map((id) => state.byId.get(id));
+  const missed = [...new Set(ss.log.filter((l) => l.nameOk === false || l.effectOk === false).map((l) => l.id))].map((id) => state.byId.get(id)).filter(Boolean);
   app.innerHTML = `
     <header class="top"><h1>Session done</h1></header>
     <div class="stat-grid">
@@ -535,25 +562,43 @@ function renderStats() {
       <div class="row"><button class="grow" data-action="copy-reports">Copy list</button><button class="grow" data-action="clear-reports">Clear</button></div></section>` : ''}`;
 }
 
+const IMAGE_CACHE = 'card-images-v1'; // same cache as sw.js
+let savingOffline = false;
+
 async function saveOffline() {
-  const out = document.getElementById('offline-status');
-  const setFilter = state.settings.sets.length ? new Set(state.settings.sets) : null;
-  const urls = [...new Set(pool().map((c) => Q.imageUrl(Q.quizEdition(c, setFilter, state.setDates).i)))];
-  if (!confirm(`Download ${urls.length} card images for offline use? Each image downloads once, about 1 per second.`)) return;
-  let done = 0; let failed = 0;
-  // Two at a time, gently.
-  const work = [...urls];
-  const worker = async () => {
-    while (work.length) {
-      const u = work.shift();
-      try { const r = await fetch(u, { mode: 'cors' }); if (!r.ok) failed++; } catch { failed++; }
-      done++;
-      if (out) out.textContent = `Saved ${done} / ${urls.length}${failed ? ` (${failed} failed)` : ''}…`;
-      await new Promise((r) => setTimeout(r, 400));
+  if (savingOffline) return;
+  if (!('caches' in window)) { alert('This browser can\'t save images for offline use.'); return; }
+  savingOffline = true;
+  const say = (text) => { const el = document.getElementById('offline-status'); if (el) el.textContent = text; };
+  try {
+    const cache = await caches.open(IMAGE_CACHE);
+    const all = [...new Set(pool().map((c) => cardJob(c, false)[0]))];
+    const have = new Set((await cache.keys()).map((r) => r.url));
+    const todo = all.filter((u) => !have.has(u));
+    if (!todo.length) { say(`All ${fmt(all.length)} images are already saved.`); return; }
+    const mins = Math.ceil(todo.length / 60);
+    if (!confirm(`Download ${fmt(todo.length)} card images for offline use? They download one per second to go easy on the card site, so this takes about ${mins} minute${mins === 1 ? '' : 's'} with the app open. You can stop and carry on later.`)) return;
+    let saved = 0; let failed = 0;
+    for (const u of todo) {
+      const start = Date.now();
+      try {
+        const r = await fetch(u, { mode: 'cors' });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        await cache.put(u, r);
+        saved++;
+      } catch (err) {
+        if (err.name === 'QuotaExceededError') { say(`Your phone's storage is full. ${fmt(saved)} images were saved.`); return; }
+        failed++;
+      }
+      say(`Saved ${fmt(saved)} / ${fmt(todo.length)}${failed ? ` (${failed} failed)` : ''}…`);
+      await new Promise((r) => setTimeout(r, Math.max(0, 1000 - (Date.now() - start))));
     }
-  };
-  await Promise.all([worker(), worker()]);
-  if (out) out.textContent = `Done: ${done - failed} images saved${failed ? `, ${failed} failed` : ''}.`;
+    say(`Done: ${fmt(saved)} images saved${failed ? `, ${failed} failed. Tap again to retry those` : ''}.`);
+  } catch (err) {
+    say(`Couldn't save images (${err.message}).`);
+  } finally {
+    savingOffline = false;
+  }
 }
 
 async function exportProgress() {
@@ -566,15 +611,33 @@ async function exportProgress() {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
+// Check a backup before anything is replaced.
+function cleanRecords(list) {
+  const num = (x) => (Number.isFinite(x) && x >= 0 ? x : 0);
+  const fact = (f) => ({ box: Math.min(5, Math.round(num(f?.box))), due: num(f?.due), right: num(f?.right), wrong: num(f?.wrong) });
+  return list.map((r) => {
+    if (!r || typeof r.id !== 'string' || !r.id || (!r.n && !r.e)) throw new Error('the file is damaged. Your progress was not changed');
+    return { id: r.id, n: fact(r.n), e: fact(r.e), last: num(r.last) };
+  });
+}
+function cleanSettings(saved) {
+  const out = { ...Q.DEFAULT_SETTINGS };
+  for (const k of Object.keys(out)) {
+    const v = saved[k];
+    if (Array.isArray(out[k]) ? Array.isArray(v) && v.every((x) => typeof x === 'string') : typeof v === typeof out[k]) out[k] = v;
+  }
+  return out;
+}
+
 async function importProgress(file) {
   try {
     const data = JSON.parse(await file.text());
     if (data.app !== 'ga-card-trainer' || !Array.isArray(data.progress)) throw new Error('not a GA Card Trainer backup');
-    if (!confirm(`Import ${data.progress.length} card records? This replaces your current progress.`)) return;
-    await progressClear();
-    await progressPutMany(data.progress);
-    state.progress = new Map(data.progress.map((r) => [r.id, r]));
-    if (data.settings) { state.settings = { ...Q.DEFAULT_SETTINGS, ...data.settings }; applyCardSize(); saveSettings(); }
+    const recs = cleanRecords(data.progress);
+    if (!confirm(`Import ${recs.length} card records? This replaces your current progress.`)) return;
+    await progressReplace(recs);
+    state.progress = new Map(recs.map((r) => [r.id, r]));
+    if (data.settings) { state.settings = cleanSettings(data.settings); applyCardSize(); saveSettings(); }
     renderStats();
   } catch (err) {
     alert(`Import failed: ${err.message}`);
@@ -615,13 +678,17 @@ app.addEventListener('click', async (ev) => {
     case 'next': next(); break;
     case 'quit': history.back(); break;
     case 'retry': checkForUpdate(true); break;
-    case 'update': await kvSet('lastCheck', 0); checkForUpdate(true); break;
+    case 'update': checkForUpdate(true); break;
     case 'offline': saveOffline(); break;
     case 'export': exportProgress(); break;
     case 'import': document.getElementById('import-file').click(); break;
     case 'reset':
       if (confirm('Delete all progress? This cannot be undone. Export a backup first if you want one.')) {
-        await progressClear(); state.progress = new Map(); renderStats();
+        await progressClear().catch(() => {});
+        state.progress = new Map();
+        state.newToday = { date: today(), count: 0 };
+        kvSet('newToday', state.newToday).catch(() => {});
+        renderStats();
       }
       break;
     case 'report': {
@@ -658,24 +725,26 @@ app.addEventListener('change', (ev) => {
     state.settings[t.dataset.toggle] = t.checked;
     saveSettings(); updatePoolCount();
   }
-  if (t.id === 'import-file' && t.files[0]) importProgress(t.files[0]);
+  if (t.id === 'import-file' && t.files[0]) { importProgress(t.files[0]); t.value = ''; }
 });
 
 // Keyboard: 1-4 to answer, Enter or Space for Next.
 document.addEventListener('keydown', (ev) => {
   if (state.view !== 'quiz' || !state.session) return;
   if (/^[1-4]$/.test(ev.key) && state.session.step !== 'reveal') answer(Number(ev.key) - 1);
-  else if ((ev.key === 'Enter' || ev.key === ' ') && state.session.step === 'reveal') { ev.preventDefault(); next(); }
+  else if ((ev.key === 'Enter' || ev.key === ' ') && state.session.step === 'reveal' && !ev.target.closest?.('a, button')) { ev.preventDefault(); next(); }
 });
 
 // Swipe left on the reveal screen for Next.
-let touchX = null;
-app.addEventListener('touchstart', (ev) => { touchX = ev.touches[0].clientX; }, { passive: true });
+let touch = null;
+app.addEventListener('touchstart', (ev) => { touch = ev.touches.length === 1 ? { x: ev.touches[0].clientX, y: ev.touches[0].clientY } : null; }, { passive: true });
 app.addEventListener('touchend', (ev) => {
-  if (touchX == null || state.view !== 'quiz' || state.session?.step !== 'reveal') { touchX = null; return; }
-  const dx = ev.changedTouches[0].clientX - touchX;
-  touchX = null;
-  if (dx < -70) next();
+  const from = touch;
+  touch = null;
+  if (!from || state.view !== 'quiz' || state.session?.step !== 'reveal') return;
+  const dx = ev.changedTouches[0].clientX - from.x;
+  const dy = ev.changedTouches[0].clientY - from.y;
+  if (dx < -70 && Math.abs(dy) < Math.abs(dx) / 2) next(); // sideways, not a slanted scroll
 });
 
 boot();

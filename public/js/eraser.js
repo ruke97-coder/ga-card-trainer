@@ -120,66 +120,70 @@ function patch(data, b, mask, skip) {
 // Smooth background of a box: a cubic surface per colour channel, fitted to the
 // most common colour and refined while ignoring everything that isn't it.
 function surface(data, b) {
-  const basis = (x, y) => {
-    const u = (2 * (x - b.x)) / b.w - 1;
-    const v = (2 * (y - b.y)) / b.h - 1;
-    return [1, u, v, u * u, u * v, v * v, u * u * u, u * u * v, u * v * v, v * v * v];
-  };
+  const { w, h } = b;
+  // the 10 cubic terms, precomputed per column and row
+  const U = new Float64Array(w); const V = new Float64Array(h);
+  for (let x = 0; x < w; x++) U[x] = (2 * x) / w - 1;
+  for (let y = 0; y < h; y++) V[y] = (2 * y) / h - 1;
   const bins = new Map();
-  const pts = [];
-  for (let y = b.y; y < b.y + b.h; y += 2) {
-    for (let x = b.x; x < b.x + b.w; x += 2) {
-      const i = (y * W + x) * 4;
-      pts.push([basis(x, y), data[i], data[i + 1], data[i + 2]]);
+  const cap = Math.ceil(w / 2) * Math.ceil(h / 2);
+  const F = new Float64Array(cap * 10); const P = new Float64Array(cap * 3);
+  let np = 0;
+  for (let y = 0; y < h; y += 2) {
+    for (let x = 0; x < w; x += 2) {
+      const i = ((b.y + y) * W + b.x + x) * 4; const u = U[x]; const v = V[y]; const o = np * 10;
+      F[o] = 1; F[o + 1] = u; F[o + 2] = v; F[o + 3] = u * u; F[o + 4] = u * v; F[o + 5] = v * v;
+      F[o + 6] = u * u * u; F[o + 7] = u * u * v; F[o + 8] = u * v * v; F[o + 9] = v * v * v;
+      P[np * 3] = data[i]; P[np * 3 + 1] = data[i + 1]; P[np * 3 + 2] = data[i + 2]; np++;
       const key = ((data[i] >> 4) << 8) | ((data[i + 1] >> 4) << 4) | (data[i + 2] >> 4);
-      const e = bins.get(key) || [0, 0, 0, 0];
+      let e = bins.get(key); if (!e) { e = [0, 0, 0, 0]; bins.set(key, e); }
       e[0] += data[i]; e[1] += data[i + 1]; e[2] += data[i + 2]; e[3]++;
-      bins.set(key, e);
     }
   }
-  // start from the colour that most pixels are close to
   const means = [...bins.values()].map((e) => [e[0] / e[3], e[1] / e[3], e[2] / e[3], e[3]]);
   const support = (m) => means.reduce((a, o) => a + (Math.abs(o[0] - m[0]) + Math.abs(o[1] - m[1]) + Math.abs(o[2] - m[2]) < 45 ? o[3] : 0), 0);
   const top = means.sort((p, q) => q[3] - p[3]).slice(0, 12).map((m) => [m, support(m)]).sort((p, q) => q[1] - p[1])[0][0];
-  let coef = [0, 1, 2].map((c) => [top[c], 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-  const dot = (k, f) => k.reduce((a, v, j) => a + v * f[j], 0);
-  let limit = 45;
-  let spread = 6;
+  const C = [0, 1, 2].map((c) => { const k = new Float64Array(10); k[0] = top[c]; return k; });
+  let limit = 45; let spread = 6;
+  const ds = new Float64Array(np); const M = new Float64Array(130);
   for (let it = 0; it < 6; it++) {
-    const m = Array.from({ length: 10 }, () => new Array(13).fill(0));
-    const ds = [];
-    for (const p of pts) {
-      const f = p[0];
-      const d = Math.abs(p[1] - dot(coef[0], f)) + Math.abs(p[2] - dot(coef[1], f)) + Math.abs(p[3] - dot(coef[2], f));
+    M.fill(0); let nd = 0;
+    const [A, B, D] = C;
+    for (let p = 0; p < np; p++) {
+      const o = p * 10; let s0 = 0; let s1 = 0; let s2 = 0;
+      for (let j = 0; j < 10; j++) { const f = F[o + j]; s0 += A[j] * f; s1 += B[j] * f; s2 += D[j] * f; }
+      const r0 = P[p * 3]; const r1 = P[p * 3 + 1]; const r2 = P[p * 3 + 2];
+      const d = Math.abs(r0 - s0) + Math.abs(r1 - s1) + Math.abs(r2 - s2);
       if (d > limit) continue;
-      ds.push(d);
+      ds[nd++] = d;
       for (let r = 0; r < 10; r++) {
-        for (let c = 0; c < 10; c++) m[r][c] += f[r] * f[c];
-        for (let c = 0; c < 3; c++) m[r][10 + c] += f[r] * p[1 + c];
+        const f = F[o + r]; const m = r * 13;
+        for (let c = r; c < 10; c++) M[m + c] += f * F[o + c];
+        M[m + 10] += f * r0; M[m + 11] += f * r1; M[m + 12] += f * r2;
       }
     }
-    if (ds.length < 40) break;
-    for (let r = 0; r < 10; r++) m[r][r] += 1e-3 * ds.length;
-    for (let c = 0; c < 10; c++) { // Gauss-Jordan
-      for (let r = 0; r < 10; r++) {
-        if (r === c) continue;
-        const q = m[r][c] / m[c][c];
-        for (let k = c; k < 13; k++) m[r][k] -= q * m[c][k];
-      }
+    if (nd < 40) break;
+    for (let r = 0; r < 10; r++) { for (let c = 0; c < r; c++) M[r * 13 + c] = M[c * 13 + r]; M[r * 14] += 1e-3 * nd; }
+    for (let c = 0; c < 10; c++) for (let r = 0; r < 10; r++) {
+      if (r === c) continue;
+      const q = M[r * 13 + c] / M[c * 14];
+      for (let k = c; k < 13; k++) M[r * 13 + k] -= q * M[c * 13 + k];
     }
-    coef = [0, 1, 2].map((c) => m.map((row, r) => row[10 + c] / row[r]));
-    ds.sort((p, q) => p - q);
-    spread = Math.max(3, ds[ds.length >> 1]);
-    limit = it < 3 ? 45 : Math.min(45, Math.max(14, spread * 3.5)); // spread out first, then tighten
+    for (let c = 0; c < 3; c++) for (let r = 0; r < 10; r++) C[c][r] = M[r * 13 + 10 + c] / M[r * 14];
+    const sorted = ds.slice(0, nd).sort();
+    spread = Math.max(3, sorted[nd >> 1]);
+    limit = it < 3 ? 45 : Math.min(45, Math.max(14, spread * 3.5));
   }
-  const n = b.w * b.h;
-  const val = new Float32Array(n * 3);
-  const dist = new Float32Array(n);
-  for (let s = 0; s < n; s++) {
-    const f = basis(b.x + (s % b.w), b.y + Math.floor(s / b.w));
+  const n = w * h; const val = new Float32Array(n * 3); const dist = new Float32Array(n);
+  for (let y = 0; y < h; y++) {
+    const v = V[y];
     for (let c = 0; c < 3; c++) {
-      val[s * 3 + c] = dot(coef[c], f);
-      dist[s] += Math.abs(data[idx(b, s) + c] - val[s * 3 + c]);
+      const k = C[c]; // along a row the surface is a cubic in u
+      const a0 = k[0] + v * (k[2] + v * (k[5] + v * k[9])); const a1 = k[1] + v * (k[4] + v * k[8]); const a2 = k[3] + v * k[7]; const a3 = k[6];
+      for (let x = 0; x < w; x++) {
+        const s = y * w + x; const u = U[x]; const z = a0 + u * (a1 + u * (a2 + u * a3));
+        val[s * 3 + c] = z; dist[s] += Math.abs(data[((b.y + y) * W + b.x + x) * 4 + c] - val[s * 3 + c]);
+      }
     }
   }
   return { val, dist, spread };
