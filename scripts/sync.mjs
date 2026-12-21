@@ -22,6 +22,7 @@
 // Env:
 //   SYNC_CONTACT    URL or email put in the User-Agent (default: repo URL if known)
 //   FRACTAL=0       skip the Fractal of Insight read
+//   ALLOW_SHRINK=1  accept a full pull with far fewer cards than before
 
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -40,6 +41,7 @@ const REQUEST_GAP_MS = 1100;        // at least 1 s between requests
 const MAX_RETRIES = 5;
 const FULL_EVERY_DAYS = 7;
 const SCHEMA = 1;
+const MIN_KEEP = 0.9;               // refuse a full pull that returns fewer than 90% of the cards we had
 
 // Competitive tiers (from Fractal's "Appearances (~60 days)" column)
 const META_TOP = 300;               // top N cards by recent appearances = "meta"
@@ -96,14 +98,12 @@ const imageId = (p) => (p || '').replace(/^.*\/cards\/images\//, '').replace(/\.
 
 export function trimCard(c) {
   const isStandard = !(c.legality && c.legality.STANDARD && c.legality.STANDARD.limit === 0);
-  const cost = c.cost && c.cost.value != null ? { t: c.cost.type === 'reserve' ? 'R' : 'M', v: c.cost.value } : null;
   const out = {
     id: c.uuid,
     n: c.name,
     s: c.slug,
     fx: c.effect || '',
     t: c.types || [],
-    st: c.subtypes || [],
     c: c.classes || [],
     el: c.elements || (c.element ? [c.element] : []),
     std: isStandard ? 1 : 0,
@@ -115,16 +115,17 @@ export function trimCard(c) {
       cf: e.configuration && e.configuration !== 'default' ? e.configuration : undefined,
     })),
   };
-  if (cost) out.co = cost;
-  for (const [k, key] of [['level', 'lv'], ['power', 'pw'], ['life', 'lf'], ['durability', 'du']]) {
-    if (c[k] != null) out[key] = c[k];
-  }
-  // speed is true (fast), false (slow) or null (none)
-  if (c.speed === true) out.sp = 'fast';
-  else if (c.speed === false) out.sp = 'slow';
-  if (c.legality && c.legality.STANDARD && c.legality.STANDARD.limit > 0) out.lim = c.legality.STANDARD.limit;
-  out.u = c.last_update;
+  if (c.level != null) out.lv = c.level;
   return out;
+}
+
+// Snapshots made before Dec 2026 also held fields the app never used.
+const UNUSED = ['st', 'co', 'pw', 'lf', 'du', 'sp', 'lim', 'u'];
+function dropUnused(card) {
+  let dropped = false;
+  for (const k of UNUSED) if (k in card) { delete card[k]; dropped = true; }
+  if (card.fr && ('a' in card.fr || 'w' in card.fr)) { delete card.fr.a; delete card.fr.w; dropped = true; }
+  return dropped;
 }
 
 function collectSets(rawCards, existingSets = []) {
@@ -170,7 +171,7 @@ function applyFractal(cards, rows) {
     if (!c) { unmatched.push(r.name); continue; }
     matched++;
     const tier = r.recent >= metaCut && r.recent > 0 ? 2 : r.recent >= RECENT_MIN ? 1 : 0;
-    c.fr = { a: r.all, r: r.recent, w: r.wr, k: tier, s: r.slug };
+    c.fr = { r: r.recent, k: tier, s: r.slug };
   }
   return { matched, unmatched, metaCut };
 }
@@ -198,7 +199,17 @@ async function main() {
   if (doFull) {
     console.log('Full pull of /cards/search …');
     const raw = await pullSearch({});
+    // Never replace good data with an empty or cut-off reply.
+    const before = existing?.cards?.length || 0;
+    if (!raw.length) throw new Error('the API returned no cards');
+    if (raw.length < before * MIN_KEEP && process.env.ALLOW_SHRINK !== '1') {
+      throw new Error(`the API returned ${raw.length} cards but we had ${before}; keeping the old data (set ALLOW_SHRINK=1 if this is right)`);
+    }
+    // Keep the last competitive stats until new ones are read below.
+    const oldStats = new Map((existing?.cards || []).filter((c) => c.fr).map((c) => [c.id, c.fr]));
     cards = raw.map(trimCard);
+    for (const c of cards) if (oldStats.has(c.id)) c.fr = oldStats.get(c.id);
+    for (const c of cards) dropUnused(c);
     sets = collectSets(raw);
     changed = cards.length;
   } else {
@@ -208,6 +219,7 @@ async function main() {
     const a = await pullSearch({ last_update: since });
     const b = await pullSearch({ edition_last_update: since });
     const raw = [...a, ...b];
+    for (const c of existing.cards) if (dropUnused(c)) changed++;
     const byId = new Map(existing.cards.map((c) => [c.id, c]));
     for (const c of raw) {
       const t = trimCard(c);
@@ -221,7 +233,9 @@ async function main() {
   }
 
   let fractalInfo = existing?.fractal || null;
-  if (process.env.FRACTAL !== '0' && (doFull || !existing?.fractal)) {
+  // Weekly, and again the next night if the last weekly read failed.
+  const statsAge = fractalInfo ? (now - new Date(fractalInfo.at)) / 864e5 : Infinity;
+  if (process.env.FRACTAL !== '0' && (doFull || statsAge >= FULL_EVERY_DAYS)) {
     try {
       console.log('Reading Fractal of Insight card stats (1 request) …');
       const html = await politeFetch(FRACTAL_CARDS, { json: false });
