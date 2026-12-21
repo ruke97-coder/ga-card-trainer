@@ -99,6 +99,7 @@ details summary { cursor: pointer; min-height: 40px; display: flex; align-items:
 .cardwrap img.orig { object-fit: cover; opacity: 0; transition: opacity .45s ease; }
 .cardwrap canvas.erased { opacity: 0; transition: opacity .2s ease; }
 .cardwrap.painted canvas.erased { opacity: 1; }
+.cardwrap.ready canvas.erased { transition: none; } /* picture was ready: no fade-in */
 .cardwrap.revealed img.orig { opacity: 1; }
 .cardwrap.revealed canvas.erased { opacity: 0; transition: opacity .45s ease; }
 /* Fallback if the image's pixels can't be read: plain covers over the card. */

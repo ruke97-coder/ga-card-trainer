@@ -1,6 +1,6 @@
 // Service worker: offline app shell + cache-first card images.
 // Bump SHELL_VERSION when app files change so phones pick up the new version.
-const SHELL_VERSION = 'shell-v10';
+const SHELL_VERSION = 'shell-v11';
 const IMAGE_CACHE = 'card-images-v1';
 const MAX_IMAGES = 4000;
 
@@ -14,6 +14,8 @@ const SHELL = [
   './js/effect.js',
   './js/store.js',
   './js/eraser.js',
+  './js/eraser-worker.js',
+  './js/painter.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
 ];
@@ -32,6 +34,26 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
+// Cache-first, so each image is downloaded once per phone. The picture is handed
+// over right away and stored afterwards; if storage is full it still shows.
+const downloads = new Map(); // images on their way, so two requests share one download
+
+async function cardImage(event, key) {
+  const cache = await caches.open(IMAGE_CACHE).catch(() => null);
+  const hit = cache && await cache.match(key).catch(() => null);
+  if (hit) return hit;
+  let job = downloads.get(key);
+  if (!job) {
+    job = fetch(key, { mode: 'cors', credentials: 'omit' });
+    downloads.set(key, job);
+    event.waitUntil(job.then(async (res) => {
+      if (cache && res.ok) await cache.put(key, res.clone());
+      if (Math.random() < 0.02) await trimImages();
+    }).catch(() => {}).finally(() => downloads.delete(key)));
+  }
+  return (await job).clone();
+}
+
 async function trimImages() {
   const cache = await caches.open(IMAGE_CACHE);
   const keys = await cache.keys();
@@ -43,21 +65,9 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // Card images from the Grand Archive API: cache-first, so each image
-  // is downloaded once per phone.
+  // Card images from the Grand Archive API.
   if (url.origin === 'https://api.gatcg.com' && url.pathname.startsWith('/cards/images/')) {
-    event.respondWith((async () => {
-      const cache = await caches.open(IMAGE_CACHE);
-      const key = url.origin + url.pathname; // ignore query strings
-      const hit = await cache.match(key);
-      if (hit) return hit;
-      const res = await fetch(req);
-      if (res.ok && res.type !== 'opaque') {
-        await cache.put(key, res.clone());
-        if (Math.random() < 0.02) trimImages();
-      }
-      return res;
-    })());
+    event.respondWith(cardImage(event, url.origin + url.pathname)); // ignore query strings
     return;
   }
 
