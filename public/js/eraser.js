@@ -240,6 +240,12 @@ function eraseName(data) {
     const i = idx(b, s);
     dark[s] = lum(data, i) < 85 && chroma(data, i) < 45 && lum(val, s * 3) - lum(data, i) > 60 ? 1 : 0;
   }
+  // drop the banner's edge lines, so a "g" that touches one stays a letter
+  for (let y = 0; y < b.h; y++) {
+    let k = 0;
+    for (let x = 60; x < b.w - 60; x++) k += dark[y * b.w + x];
+    if (k > (b.w - 120) * (y < 10 || y > 39 ? 0.25 : 0.6)) dark.fill(0, y * b.w, (y + 1) * b.w);
+  }
   const all = shapes(dark, b.w, b.h).filter((c) => c.px.length >= 3 && c.w <= 60 && c.h <= 32);
   const body = all.filter((c) => c.h >= 9 && c.y0 >= 10 && c.y1 <= 43 && c.x1 > b.w * 0.2 && c.x0 < b.w * 0.8);
   if (!body.length) return false;
@@ -274,8 +280,9 @@ function eraseName(data) {
   };
   onLine.sort((p, q) => gap(p) - gap(q));
   for (const c of onLine) {
-    if (c === run[0] || c.x0 > x1 + 14 || c.x1 < x0 - 14) continue;
-    if ((c.x0 < 45 || c.x1 > b.w - 45) && !stands(c)) continue;
+    const end = c.x0 < 45 || c.x1 > b.w - 45;
+    const max = end ? 14 : 30;
+    if (c === run[0] || c.x0 > x1 + max || c.x1 < x0 - max || (end && !stands(c))) continue;
     run.push(c); x0 = Math.min(x0, c.x0); x1 = Math.max(x1, c.x1);
   }
   // then dots and marks between them
