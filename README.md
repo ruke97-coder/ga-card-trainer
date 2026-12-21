@@ -7,6 +7,7 @@ Works in Chrome on Android (install it to your home screen), on desktop, and off
 ## What's in version 1
 
 - **Name, then effect** questions. Wrong effects share the right one's bonus labels (Class Bonus, the same champion's bonus, Level, Element, Sheen) and, where possible, its card type and ability labels. Each option's own name is hidden in effect text.
+- **Card size slider** on every question, from full size down to 15%, to practise at the size cards appear on stream. The size is remembered. The reveal always shows the full card.
 - **Two views:** Card with text erased (default: keeps the frame, element and type line), and Art only.
 - **Card pool toggles:** Standard-legal only (on by default), include tokens, include masteries, exclude champions.
 - **Filters:** set (first editions merged into their set), element, and competitive play from Fractal of Insight (Any / Seen recently / Meta).
