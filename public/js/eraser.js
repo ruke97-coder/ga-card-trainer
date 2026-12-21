@@ -12,10 +12,11 @@ const NAME = { x: 84, y: 22, w: 332, h: 50 };
 const PANEL = { x: 20, w: 460, bottom: 657 };
 const BOX = { name: { x: 84, y: 22, w: 332, h: 48 }, text: { x: 20, y: 468, w: 460, h: 197 } };
 const MASTERY = { name: { x: 20, y: 606, w: 460, h: 66 }, text: { x: 20, y: 380, w: 460, h: 228 } };
-// Digits: area to search, brightness of the character, and its margin.
-const COST = { x: 33, y: 38, w: 44, h: 30, min: 165, seed: 235, grow: 4, outline: true, r: 19 };
-const LEVEL = { x: 31, y: 34, w: 48, h: 36, min: 60, seed: 150, grow: 2, r: 21 };
-const CHAMP_COST = { x: 42, y: 82, w: 21, h: 21, min: 165, seed: 225, grow: 3 };
+// Digits: area to search, brightness (as a share of the brightest pixel, which
+// is the digit's white) and the margin around it.
+const COST = { x: 33, y: 38, w: 44, h: 30, min: 0.68, seed: 0.92, grow: 4, outline: true, r: 19 };
+const LEVEL = { x: 31, y: 34, w: 48, h: 36, min: 0.25, seed: 0.6, grow: 2, r: 21 };
+const CHAMP_COST = { x: 42, y: 82, w: 21, h: 21, min: 0.68, seed: 0.9, grow: 3 };
 
 const lum = (d, i) => 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
 const low = (d, i) => Math.min(d[i], d[i + 1], d[i + 2]);
@@ -136,12 +137,15 @@ function surface(data, b) {
       bins.set(key, e);
     }
   }
-  const top = [...bins.values()].sort((p, q) => q[3] - p[3])[0];
-  let coef = [0, 1, 2].map((c) => [top[c] / top[3], 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  // start from the colour that most pixels are close to
+  const means = [...bins.values()].map((e) => [e[0] / e[3], e[1] / e[3], e[2] / e[3], e[3]]);
+  const support = (m) => means.reduce((a, o) => a + (Math.abs(o[0] - m[0]) + Math.abs(o[1] - m[1]) + Math.abs(o[2] - m[2]) < 45 ? o[3] : 0), 0);
+  const top = means.sort((p, q) => q[3] - p[3]).slice(0, 12).map((m) => [m, support(m)]).sort((p, q) => q[1] - p[1])[0][0];
+  let coef = [0, 1, 2].map((c) => [top[c], 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   const dot = (k, f) => k.reduce((a, v, j) => a + v * f[j], 0);
   let limit = 45;
   let spread = 6;
-  for (let it = 0; it < 5; it++) {
+  for (let it = 0; it < 6; it++) {
     const m = Array.from({ length: 10 }, () => new Array(13).fill(0));
     const ds = [];
     for (const p of pts) {
@@ -166,7 +170,7 @@ function surface(data, b) {
     coef = [0, 1, 2].map((c) => m.map((row, r) => row[10 + c] / row[r]));
     ds.sort((p, q) => p - q);
     spread = Math.max(3, ds[ds.length >> 1]);
-    limit = Math.min(45, Math.max(14, spread * 3.5));
+    limit = it < 3 ? 45 : Math.min(45, Math.max(14, spread * 3.5)); // spread out first, then tighten
   }
   const n = b.w * b.h;
   const val = new Float32Array(n * 3);
@@ -189,7 +193,8 @@ function findTypeBar(data) {
     for (let x = 62; x < 190; x += 2) {
       const here = lum(data, (y * W + x) * 4);
       const above = lum(data, ((y - 4) * W + x) * 4);
-      const below = lum(data, ((y + 4) * W + x) * 4);
+      // a bonus label can start 4px under the line
+      const below = Math.max(lum(data, ((y + 2) * W + x) * 4), lum(data, ((y + 3) * W + x) * 4));
       if (Math.min(above, below) - here > 35) hit++;
     }
     if (hit >= 52) return y; // of 64; the first line of text can sit right under it
@@ -211,7 +216,7 @@ function erasePanel(data, top) {
   const near = grow(frame, b.w, b.h, 2);
   const soft = grow(frame, b.w, b.h, 3);
   // inside the border lines only text can reach the frame: always repaint
-  for (let y = 3; y < 622 - top; y++) {
+  for (let y = 3; y < 632 - top; y++) {
     for (let x = y < 20 ? 24 : 13; x < (y < 20 ? 410 : 448); x++) near[y * b.w + x] = soft[y * b.w + x] = 0;
   }
   const grain = Math.min(3, spread * 0.6);
@@ -235,29 +240,46 @@ function eraseName(data) {
     const i = idx(b, s);
     dark[s] = lum(data, i) < 85 && chroma(data, i) < 45 && lum(val, s * 3) - lum(data, i) > 60 ? 1 : 0;
   }
-  // ornaments at the banner's ends are parts of large shapes
-  const orn = new Uint8Array(n);
-  for (const c of shapes(dist.map((d) => (d > 150 ? 1 : 0)), b.w, b.h)) {
-    if (c.h > 34 || c.x0 === 0 || c.x1 === b.w - 1) for (const s of c.px) orn[s] = 1;
-  }
-  const atEnd = (c) => c.x0 < 70 || c.x1 > b.w - 70;
-  const all = shapes(dark, b.w, b.h).filter((c) => c.px.length >= 3 && c.w <= 60 && c.h <= 32 && !(atEnd(c) && orn[c.px[0]]));
+  const all = shapes(dark, b.w, b.h).filter((c) => c.px.length >= 3 && c.w <= 60 && c.h <= 32);
   const body = all.filter((c) => c.h >= 9 && c.y0 >= 10 && c.y1 <= 43 && c.x1 > b.w * 0.2 && c.x0 < b.w * 0.8);
   if (!body.length) return false;
   const mid = (list) => list.sort((p, q) => p - q)[list.length >> 1];
   const y0 = mid(body.map((c) => c.y0));
   const y1 = mid(body.map((c) => c.y1));
-  const onLine = all.filter((c) => c.y0 >= y0 - 9 && c.y1 <= y1 + 9 && c.y0 <= y1 + 3 && c.y1 >= y0 - 8);
-  // letters run outwards from the middle without big gaps
+  // Ornaments run in from the banner's ends. Looking only at the rows between
+  // the line's top and baseline keeps a "y" that touches the banner's bottom
+  // edge from being taken for one.
+  const orn = new Uint8Array(n);
+  const inRows = (s) => { const y = Math.floor(s / b.w); return y >= y0 && y <= y1; };
+  for (const c of shapes(dist.map((d, s) => (d > 150 && inRows(s) ? 1 : 0)), b.w, b.h)) {
+    if (c.x0 === 0 || c.x1 === b.w - 1) for (const s of c.px) orn[s] = 1;
+  }
+  const onLine = all.filter((c) => !c.px.some((s) => orn[s]) && c.y0 >= y0 - 9 && c.y1 <= y1 + 9 && c.y0 <= y1 + 3 && c.y1 >= y0 - 8);
+  // letters run outwards from the middle; gaps between words are up to 12px
   const centre = b.w / 2;
   const gap = (c) => Math.max(0, c.x0 - centre, centre - c.x1);
   const run = [onLine.sort((p, q) => gap(p) - gap(q))[0]];
   if (!run[0] || gap(run[0]) > 60) return false;
   let { x0, x1 } = run[0];
+  // Near the ends, only shapes standing on the baseline count as letters. A
+  // letter can be split into parts, so its whole column of ink is measured.
+  const stands = (c) => {
+    let t = c.y0;
+    let u = c.y1;
+    for (const o of onLine) {
+      const over = Math.min(o.x1, c.x1) - Math.max(o.x0, c.x0) + 1;
+      if (over >= Math.min(o.w, c.w) * 0.6) { t = Math.min(t, o.y0); u = Math.max(u, o.y1); }
+    }
+    return u - t >= 8 && t <= y0 + 4 && u >= y1 - 2;
+  };
+  onLine.sort((p, q) => gap(p) - gap(q));
   for (const c of onLine) {
-    if (c === run[0] || c.x0 > x1 + 22 || c.x1 < x0 - 22) continue;
+    if (c === run[0] || c.x0 > x1 + 14 || c.x1 < x0 - 14) continue;
+    if ((c.x0 < 45 || c.x1 > b.w - 45) && !stands(c)) continue;
     run.push(c); x0 = Math.min(x0, c.x0); x1 = Math.max(x1, c.x1);
   }
+  // then dots and marks between them
+  for (const c of onLine) if (!run.includes(c) && c.x0 >= x0 && c.x1 <= x1) run.push(c);
   const core = new Uint8Array(n);
   for (const c of run) for (const s of c.px) core[s] = 1;
   const mask = grow(core, b.w, b.h, 3);
@@ -278,28 +300,41 @@ function eraseName(data) {
   let hi = y1 + 3;
   while (lo > 0 && !line(lo)) lo--;
   while (hi < b.h - 1 && !line(hi)) hi++;
-  const skip = grow(dist.map((d) => (d > 60 ? 1 : 0)), b.w, b.h, 1);
+  const skip = grow(dist.map((d) => (d > 130 ? 1 : 0)), b.w, b.h, 2);
   for (let s = 0; s < n; s++) {
     const y = Math.floor(s / b.w);
     if (y <= lo || y >= hi || (!core[s] && (y === lo + 1 || y === hi - 1))) mask[s] = 0;
     if (mask[s]) skip[s] = 0;
   }
   patch(data, b, mask, skip);
+  // where a descender crossed the edge line, restore the line's own colour
+  for (let y = Math.max(0, hi - 2); y <= Math.min(b.h - 1, hi + 2); y++) {
+    for (let x = x0; x <= x1; x++) {
+      if (!core[(hi - 3) * b.w + x] && !core[y * b.w + x]) continue;
+      for (let k = Math.max(0, x - 2); k <= Math.min(b.w - 1, x + 2); k++) {
+        let l = k;
+        while (l > 0 && (core[(hi - 3) * b.w + l] || core[y * b.w + l] || Math.abs(l - x) < 5)) l--;
+        for (let c = 0; c < 3; c++) data[idx(b, y * b.w + k) + c] = data[idx(b, y * b.w + l) + c];
+      }
+    }
+  }
   return true;
 }
 
 function eraseDigits(data, b) {
   const n = b.w * b.h;
   const core = new Uint8Array(n);
+  let white = 0;
+  for (let s = b.w * 8; s < n; s++) white = Math.max(white, low(data, idx(b, s))); // below the gloss
   for (let s = 0; s < n; s++) {
     const inside = !b.r || (b.x + (s % b.w) - 55) ** 2 + (b.y + Math.floor(s / b.w) - 52) ** 2 < b.r * b.r;
-    core[s] = inside && low(data, idx(b, s)) > b.min ? 1 : 0;
+    core[s] = inside && low(data, idx(b, s)) > b.min * white ? 1 : 0;
   }
   // search box plus margin, so there is clean colour all around the digit
   const o = { x: b.x - 6, y: b.y - 6, w: b.w + 12, h: b.h + 12 };
   const m = new Uint8Array(o.w * o.h);
   for (const c of shapes(core, b.w, b.h)) {
-    if (c.px.length < 4 || !c.px.some((s) => low(data, idx(b, s)) > b.seed)) continue;
+    if (c.px.length < 4 || !c.px.some((s) => low(data, idx(b, s)) > b.seed * white)) continue;
     for (const s of c.px) m[(Math.floor(s / b.w) + 6) * o.w + (s % b.w) + 6] = 1;
   }
   const mask = grow(m, o.w, o.h, b.grow);
@@ -319,24 +354,35 @@ function eraseStats(data) {
   const notBlack = new Uint8Array(n);
   for (let s = 0; s < n; s++) {
     const i = idx(b, s);
-    white[s] = low(data, i) > 120 && chroma(data, i) < 75 ? 1 : 0;
+    white[s] = lum(data, i) > 110 ? 1 : 0;
     notBlack[s] = lum(data, i) > 40 ? 1 : 0;
   }
   const core = new Uint8Array(n);
+  let y0 = b.h;
+  let y1 = 0;
   for (const c of shapes(white, b.w, b.h)) {
-    if (!c.px.some((s) => low(data, idx(b, s)) > 215)) continue; // icons are tinted
     if (c.h < 9 || c.h > 28 || c.w > 60 || c.x0 < 3 || c.y0 < 3 || c.x1 > b.w - 4 || c.y1 > b.h - 4) continue;
     let black = 0;
     let all = 0;
     for (let y = c.y0 - 3; y <= c.y1 + 3; y++) {
       for (let x = c.x0 - 3; x <= c.x1 + 3; x++) {
-        if (y > c.y0 - 3 && y < c.y1 + 3 && x > c.x0 - 3 && x < c.x1 + 3) continue;
-        all++; if (lum(data, idx(b, y * b.w + x)) < 24) black++;
+        all++; if (lum(data, idx(b, y * b.w + x)) < 20) black++;
       }
     }
-    if (black / all > 0.45) for (const s of c.px) core[s] = 1;
+    // characters are whitish in pure black (over 55% of the area); icons are
+    // tinted, in a brown disc (under 10%)
+    const plain = c.px.filter((s) => chroma(data, idx(b, s)) < 60).length / c.px.length;
+    if (black / all < 0.3 || plain < 0.5) continue;
+    y0 = Math.min(y0, c.y0); y1 = Math.max(y1, c.y1);
+    for (const s of c.px) core[s] = 1;
   }
   const mask = grow(core, b.w, b.h, 3);
+  const reach = grow(core, b.w, b.h, 5);
+  for (let s = 0; s < n; s++) {
+    const y = Math.floor(s / b.w);
+    if (reach[s] && lum(data, idx(b, s)) > 30) mask[s] = 1; // the character's dimmer edge
+    if (y < y0 - 1 || y > y1 + 1) mask[s] = 0; // not the pill's rim
+  }
   patch(data, b, mask, notBlack);
 }
 
