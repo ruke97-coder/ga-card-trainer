@@ -42,6 +42,7 @@ async function boot() {
     ]);
     state.settings = { ...Q.DEFAULT_SETTINGS, ...(settings || {}) };
     if (state.settings.view !== 'art') state.settings.view = 'erase'; // older blur modes
+    applyCardSize();
     state.progress = new Map((prog || []).map((r) => [r.id, r]));
     state.reports = reports || [];
     if (newToday && newToday.date === today()) state.newToday = newToday;
@@ -116,6 +117,13 @@ function setStatus(text, warn = false) {
 }
 
 const saveSettings = () => kvSet('settings', state.settings).catch(() => {});
+
+// Question cards shrink to this size (the reveal always shows the full card).
+function applyCardSize() {
+  const s = state.settings;
+  s.cardSize = Math.min(100, Math.max(Q.CARD_SIZE_MIN, Number(s.cardSize) || 100));
+  document.documentElement.style.setProperty('--card-scale', s.cardSize / 100);
+}
 
 function rerender() {
   if (state.view === 'home') renderHome();
@@ -331,6 +339,13 @@ function header() {
     <div class="progress"><div style="width:${pct}%"></div></div>`;
 }
 
+function sizeSlider() {
+  const v = state.settings.cardSize;
+  return `<label class="sizer"><span>Card size</span>
+    <input type="range" id="card-size" min="${Q.CARD_SIZE_MIN}" max="100" step="5" value="${v}" aria-valuetext="${v}%">
+    <output for="card-size">${v}%</output></label>`;
+}
+
 function showQuestion() {
   const ss = state.session;
   if (ss.i >= ss.queue.length) { finishSession(); return; }
@@ -343,6 +358,7 @@ function showQuestion() {
   state.lastWrong.set(card.id, new Set([...ss.nameChoices, ...(ss.fxChoices || [])].map((c) => c.id).filter((id) => id !== card.id)));
   app.innerHTML = `
     ${header()}
+    ${sizeSlider()}
     ${cardVisual(card)}
     <p class="prompt">What's this card called?</p>
     <div class="choices">${ss.nameChoices.map((c, k) => `<button class="choice" data-choice="${k}"><span class="key">${k + 1}</span>${esc(c.n)}</button>`).join('')}</div>`;
@@ -381,6 +397,7 @@ function showEffectStep() {
   ss.step = 'effect';
   app.innerHTML = `
     ${header()}
+    ${sizeSlider()}
     ${cardVisual(card, 'small', { keepName: true })}
     <p class="answer-line">${ss.nameOk ? '✓' : '✗'} It's <b>${esc(card.n)}</b></p>
     <p class="prompt">What does it do?</p>
@@ -557,7 +574,7 @@ async function importProgress(file) {
     await progressClear();
     await progressPutMany(data.progress);
     state.progress = new Map(data.progress.map((r) => [r.id, r]));
-    if (data.settings) { state.settings = { ...Q.DEFAULT_SETTINGS, ...data.settings }; saveSettings(); }
+    if (data.settings) { state.settings = { ...Q.DEFAULT_SETTINGS, ...data.settings }; applyCardSize(); saveSettings(); }
     renderStats();
   } catch (err) {
     alert(`Import failed: ${err.message}`);
@@ -624,8 +641,19 @@ app.addEventListener('click', async (ev) => {
   }
 });
 
+// Card size slider: resize while dragging, save on release.
+app.addEventListener('input', (ev) => {
+  if (ev.target.id !== 'card-size') return;
+  state.settings.cardSize = Number(ev.target.value);
+  applyCardSize();
+  const label = `${state.settings.cardSize}%`;
+  ev.target.setAttribute('aria-valuetext', label);
+  ev.target.nextElementSibling.textContent = label;
+});
+
 app.addEventListener('change', (ev) => {
   const t = ev.target;
+  if (t.id === 'card-size') saveSettings();
   if (t.dataset.toggle) {
     state.settings[t.dataset.toggle] = t.checked;
     saveSettings(); updatePoolCount();

@@ -59,6 +59,9 @@ export function quizEdition(card, setFilter, setDates) {
 
 // ---------- pool ----------
 
+// Smallest question card. 15% is about as small as a card in play on a stream.
+export const CARD_SIZE_MIN = 15;
+
 export const DEFAULT_SETTINGS = {
   standardOnly: true,
   tokens: false,
@@ -68,6 +71,7 @@ export const DEFAULT_SETTINGS = {
   tier: 'any',          // any | recent | meta
   elements: [],
   view: 'erase',        // erase | art
+  cardSize: 100,        // question card size, % of full (CARD_SIZE_MIN to 100)
   length: 20,
   newPerDay: 20,
   haptics: true,
