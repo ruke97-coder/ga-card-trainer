@@ -1,255 +1,382 @@
-// Removes a card's name, cost (and champion level), rules text and stats by
-// inpainting: only the ink (letters, digits, icons) is detected and filled
-// in from the surrounding background, so borders, frames, shading and the
-// cost circle's ring stay exactly as printed.
-//
-// Coordinates are pixels of the 500x700 card image, measured on PTM, CBL,
-// ALC, DOA, FTC, MRC and AMB cards: name bar y 24-70, cost circle centred
-// (55,52) r 25, champion cost circle (54,93) r 14, type line y 465-489,
-// text box y 492-655, stat pills x 321-395 and 402-472 at y 634-663.
-
+// Removes a card's name, cost, level, rules text and stats from its image while
+// keeping the design. Coordinates are pixels of the 500x700 card image.
+// - Rules text: the panel under the type bar is repainted from a smooth surface
+//   fitted to its own background, so letters, yellow cost bubbles, bonus labels
+//   and the watermark all go. The frame and stat pills are kept.
+// - Name, cost, level, stats: only the characters are masked, then filled from
+//   the clean pixels around them. Banner ornaments and the coin's gloss stay.
+// - Full-art cards have no panel, so their name and text get boxes.
 const W = 500;
 const H = 700;
-
-const NAME = { x: 84, y: 22, w: 340, h: 50 };
-// Circles: r = area to clean; ring = [r0, r1] where the background colour is
-// sampled (outside the digit, inside the rim).
-const COST = { cx: 55, cy: 52, r: 20, ring: [14, 19] };
-const LEVEL = { cx: 55, cy: 52, r: 24, ring: [19, 23] };
-const CHAMP_COST = { cx: 52, cy: 93, r: 10, ring: [5, 9] };
-const STAT_SLOTS = [
-  { x: 320, y: 633, w: 77, h: 31 },
-  { x: 400, y: 633, w: 74, h: 31 },
-];
-const TEXT = { x: 20, y: 491, w: 460, h: 166 };
-
-export const ERASE_TEMPLATES = {
-  default: { name: NAME, circles: [COST], text: TEXT, stats: STAT_SLOTS },
-  champion: { name: NAME, circles: [LEVEL, CHAMP_COST], text: TEXT, stats: STAT_SLOTS },
-  // Token layouts vary (text box starts 77-84% down), so start higher;
-  // on some tokens this also clears the type line's words.
-  token: { name: NAME, circles: [COST], text: { x: 20, y: 538, w: 460, h: 119 }, stats: STAT_SLOTS },
-  // Masteries are full-art: name at the bottom, text over the lower art.
-  mastery: { nameBox: { x: 20, y: 606, w: 460, h: 66 }, boxes: [{ x: 20, y: 380, w: 460, h: 228 }] },
-};
-
-// Full-art printings (Ultra Rare and promos) print the name and rules text over
-// the art, so those are covered with boxes; cost and level digits are still
-// cleaned from their circles, which sit in the usual place.
-const FULL_ART = {
-  nameBox: { x: 84, y: 22, w: 340, h: 50 },
-  boxes: [{ x: 20, y: 468, w: 460, h: 197 }], // type line, rules text, flavour and stats
-};
+const NAME = { x: 84, y: 22, w: 332, h: 50 };
+const PANEL = { x: 20, w: 460, bottom: 657 };
+const BOX = { name: { x: 84, y: 22, w: 332, h: 48 }, text: { x: 20, y: 468, w: 460, h: 197 } };
+const MASTERY = { name: { x: 20, y: 606, w: 460, h: 66 }, text: { x: 20, y: 380, w: 460, h: 228 } };
+// Digits: area to search, brightness of the character, and its margin.
+const COST = { x: 33, y: 38, w: 44, h: 30, min: 165, seed: 235, grow: 4, outline: true, r: 19 };
+const LEVEL = { x: 31, y: 34, w: 48, h: 36, min: 60, seed: 150, grow: 2, r: 21 };
+const CHAMP_COST = { x: 42, y: 82, w: 21, h: 21, min: 165, seed: 225, grow: 3 };
 
 const lum = (d, i) => 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+const low = (d, i) => Math.min(d[i], d[i + 1], d[i + 2]);
+const chroma = (d, i) => Math.max(d[i], d[i + 1], d[i + 2]) - low(d, i);
+const idx = (b, s) => ((b.y + Math.floor(s / b.w)) * W + b.x + (s % b.w)) * 4;
 
-// Most common colour among the pixels accepted by `inside` (optionally
-// ignoring near-white pixels: digits and glossy highlights on circles).
-function modeColor(data, box, inside, skipWhite = false) {
-  const buckets = new Map();
-  for (let y = box.y; y < box.y + box.h; y++) {
-    for (let x = box.x; x < box.x + box.w; x++) {
-      if (!inside(x, y)) continue;
+// Connected shapes (8-way) of a mask, with their bounds.
+function shapes(m, w, h) {
+  const seen = new Uint8Array(w * h);
+  const out = [];
+  for (let s0 = 0; s0 < w * h; s0++) {
+    if (!m[s0] || seen[s0]) continue;
+    const c = { px: [s0], x0: w, x1: 0, y0: h, y1: 0 };
+    seen[s0] = 1;
+    for (let k = 0; k < c.px.length; k++) {
+      const x = c.px[k] % w;
+      const y = (c.px[k] - x) / w;
+      c.x0 = Math.min(c.x0, x); c.x1 = Math.max(c.x1, x);
+      c.y0 = Math.min(c.y0, y); c.y1 = Math.max(c.y1, y);
+      for (let ny = Math.max(0, y - 1); ny <= Math.min(h - 1, y + 1); ny++) {
+        for (let nx = Math.max(0, x - 1); nx <= Math.min(w - 1, x + 1); nx++) {
+          const t = ny * w + nx;
+          if (m[t] && !seen[t]) { seen[t] = 1; c.px.push(t); }
+        }
+      }
+    }
+    c.w = c.x1 - c.x0 + 1; c.h = c.y1 - c.y0 + 1;
+    out.push(c);
+  }
+  return out;
+}
+
+function grow(m, w, h, r) {
+  const out = new Uint8Array(w * h);
+  for (let s = 0; s < w * h; s++) {
+    if (!m[s]) continue;
+    const x = s % w;
+    const y = (s - x) / w;
+    for (let ny = Math.max(0, y - r); ny <= Math.min(h - 1, y + r); ny++) {
+      for (let nx = Math.max(0, x - r); nx <= Math.min(w - 1, x + r); nx++) {
+        if ((nx - x) ** 2 + (ny - y) ** 2 <= r * r + 1) out[ny * w + nx] = 1;
+      }
+    }
+  }
+  return out;
+}
+
+// Fill the masked pixels of box b by relaxing from the clean pixels around
+// them (smooth, seamless at the edge). skip = pixels that must not bleed in.
+function patch(data, b, mask, skip) {
+  const n = b.w * b.h;
+  const todo = [];
+  for (let s = 0; s < n; s++) if (mask[s]) todo.push(s);
+  if (!todo.length) return;
+  const val = new Float32Array(n * 3);
+  const ok = new Uint8Array(n);
+  for (let s = 0; s < n; s++) {
+    if (mask[s] || (skip && skip[s])) continue;
+    ok[s] = 1;
+    for (let c = 0; c < 3; c++) val[s * 3 + c] = data[idx(b, s) + c];
+  }
+  const near = (s) => {
+    const x = s % b.w;
+    return [x > 0 ? s - 1 : -1, x < b.w - 1 ? s + 1 : -1, s - b.w, s + b.w < n ? s + b.w : -1];
+  };
+  // first pass: grow inwards ring by ring; then relax to a smooth surface
+  let left = todo;
+  while (left.length) {
+    const ring = [];
+    const rest = [];
+    for (const s of left) {
+      const nb = near(s).filter((t) => t >= 0 && ok[t]);
+      if (!nb.length) { rest.push(s); continue; }
+      for (let c = 0; c < 3; c++) val[s * 3 + c] = nb.reduce((a, t) => a + val[t * 3 + c], 0) / nb.length;
+      ring.push(s);
+    }
+    if (!ring.length) { // walled in by skipped pixels: use those after all
+      const s = left.find((q) => near(q).some((t) => t >= 0 && !mask[t]));
+      if (s === undefined) return;
+      for (const t of near(s)) if (t >= 0 && !mask[t]) { ok[t] = 1; for (let c = 0; c < 3; c++) val[t * 3 + c] = data[idx(b, t) + c]; }
+      continue;
+    }
+    for (const s of ring) ok[s] = 1;
+    left = rest;
+  }
+  const nbs = todo.map((s) => near(s).filter((t) => t >= 0 && ok[t]));
+  for (let it = 0; it < 120; it++) {
+    for (let k = 0; k < todo.length; k++) {
+      const nb = nbs[k];
+      for (let c = 0; c < 3; c++) {
+        let a = 0;
+        for (const t of nb) a += val[t * 3 + c];
+        const p = todo[k] * 3 + c;
+        val[p] += 1.6 * (a / nb.length - val[p]);
+      }
+    }
+  }
+  for (const s of todo) for (let c = 0; c < 3; c++) data[idx(b, s) + c] = val[s * 3 + c];
+}
+
+// Smooth background of a box: a cubic surface per colour channel, fitted to the
+// most common colour and refined while ignoring everything that isn't it.
+function surface(data, b) {
+  const basis = (x, y) => {
+    const u = (2 * (x - b.x)) / b.w - 1;
+    const v = (2 * (y - b.y)) / b.h - 1;
+    return [1, u, v, u * u, u * v, v * v, u * u * u, u * u * v, u * v * v, v * v * v];
+  };
+  const bins = new Map();
+  const pts = [];
+  for (let y = b.y; y < b.y + b.h; y += 2) {
+    for (let x = b.x; x < b.x + b.w; x += 2) {
       const i = (y * W + x) * 4;
-      if (skipWhite && Math.min(data[i], data[i + 1], data[i + 2]) > 190) continue;
+      pts.push([basis(x, y), data[i], data[i + 1], data[i + 2]]);
       const key = ((data[i] >> 4) << 8) | ((data[i + 1] >> 4) << 4) | (data[i + 2] >> 4);
-      let b = buckets.get(key);
-      if (!b) { b = [0, 0, 0, 0]; buckets.set(key, b); }
-      b[0] += data[i]; b[1] += data[i + 1]; b[2] += data[i + 2]; b[3]++;
+      const e = bins.get(key) || [0, 0, 0, 0];
+      e[0] += data[i]; e[1] += data[i + 1]; e[2] += data[i + 2]; e[3]++;
+      bins.set(key, e);
     }
   }
-  let best = null;
-  for (const b of buckets.values()) if (!best || b[3] > best[3]) best = b;
-  return best ? [best[0] / best[3], best[1] / best[3], best[2] / best[3]] : [128, 128, 128];
-}
-
-// Push-pull fill: unknown pixels (weight 0) get a smooth blend of the known
-// pixels around them, built from a pyramid of averages.
-function pushPull(bw, bh, R, G, B, A) {
-  const levels = [{ w: bw, h: bh, R, G, B, A }];
-  while (levels[levels.length - 1].w > 1 || levels[levels.length - 1].h > 1) {
-    const p = levels[levels.length - 1];
-    const w = Math.ceil(p.w / 2); const h = Math.ceil(p.h / 2);
-    const r = new Float32Array(w * h); const g = new Float32Array(w * h);
-    const b = new Float32Array(w * h); const a = new Float32Array(w * h);
-    for (let y = 0; y < p.h; y++) {
-      for (let x = 0; x < p.w; x++) {
-        const s = y * p.w + x; const t = (y >> 1) * w + (x >> 1); const wa = p.A[s];
-        r[t] += p.R[s] * wa; g[t] += p.G[s] * wa; b[t] += p.B[s] * wa; a[t] += wa;
+  const top = [...bins.values()].sort((p, q) => q[3] - p[3])[0];
+  let coef = [0, 1, 2].map((c) => [top[c] / top[3], 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const dot = (k, f) => k.reduce((a, v, j) => a + v * f[j], 0);
+  let limit = 45;
+  let spread = 6;
+  for (let it = 0; it < 5; it++) {
+    const m = Array.from({ length: 10 }, () => new Array(13).fill(0));
+    const ds = [];
+    for (const p of pts) {
+      const f = p[0];
+      const d = Math.abs(p[1] - dot(coef[0], f)) + Math.abs(p[2] - dot(coef[1], f)) + Math.abs(p[3] - dot(coef[2], f));
+      if (d > limit) continue;
+      ds.push(d);
+      for (let r = 0; r < 10; r++) {
+        for (let c = 0; c < 10; c++) m[r][c] += f[r] * f[c];
+        for (let c = 0; c < 3; c++) m[r][10 + c] += f[r] * p[1 + c];
       }
     }
-    for (let t = 0; t < w * h; t++) {
-      if (a[t] > 0) { r[t] /= a[t]; g[t] /= a[t]; b[t] /= a[t]; }
-      a[t] = Math.min(1, a[t]);
-    }
-    levels.push({ w, h, R: r, G: g, B: b, A: a });
-  }
-  for (let l = levels.length - 2; l >= 0; l--) {
-    const p = levels[l]; const c = levels[l + 1];
-    for (let y = 0; y < p.h; y++) {
-      // bilinear sample of the coarser level
-      const fy = Math.min(c.h - 1, Math.max(0, (y + 0.5) / 2 - 0.5));
-      const y0 = Math.floor(fy); const y1 = Math.min(c.h - 1, y0 + 1); const ty = fy - y0;
-      for (let x = 0; x < p.w; x++) {
-        const s = y * p.w + x; const a = p.A[s];
-        if (a >= 1) continue;
-        const fx = Math.min(c.w - 1, Math.max(0, (x + 0.5) / 2 - 0.5));
-        const x0 = Math.floor(fx); const x1 = Math.min(c.w - 1, x0 + 1); const tx = fx - x0;
-        const k00 = y0 * c.w + x0; const k01 = y0 * c.w + x1; const k10 = y1 * c.w + x0; const k11 = y1 * c.w + x1;
-        const lerp = (arr) => (arr[k00] * (1 - tx) + arr[k01] * tx) * (1 - ty) + (arr[k10] * (1 - tx) + arr[k11] * tx) * ty;
-        p.R[s] = a * p.R[s] + (1 - a) * lerp(c.R);
-        p.G[s] = a * p.G[s] + (1 - a) * lerp(c.G);
-        p.B[s] = a * p.B[s] + (1 - a) * lerp(c.B);
-        p.A[s] = 1;
+    if (ds.length < 40) break;
+    for (let r = 0; r < 10; r++) m[r][r] += 1e-3 * ds.length;
+    for (let c = 0; c < 10; c++) { // Gauss-Jordan
+      for (let r = 0; r < 10; r++) {
+        if (r === c) continue;
+        const q = m[r][c] / m[c][c];
+        for (let k = c; k < 13; k++) m[r][k] -= q * m[c][k];
       }
     }
+    coef = [0, 1, 2].map((c) => m.map((row, r) => row[10 + c] / row[r]));
+    ds.sort((p, q) => p - q);
+    spread = Math.max(3, ds[ds.length >> 1]);
+    limit = Math.min(45, Math.max(14, spread * 3.5));
+  }
+  const n = b.w * b.h;
+  const val = new Float32Array(n * 3);
+  const dist = new Float32Array(n);
+  for (let s = 0; s < n; s++) {
+    const f = basis(b.x + (s % b.w), b.y + Math.floor(s / b.w));
+    for (let c = 0; c < 3; c++) {
+      val[s * 3 + c] = dot(coef[c], f);
+      dist[s] += Math.abs(data[idx(b, s) + c] - val[s * 3 + c]);
+    }
+  }
+  return { val, dist, spread };
+}
+
+// Bottom edge of the type bar: a dark line all the way under it, just above the
+// rules text. Its height differs on tokens; full-art cards don't have one.
+function findTypeBar(data) {
+  for (let y = 482; y < 605; y++) {
+    let hit = 0;
+    for (let x = 62; x < 190; x += 2) {
+      const here = lum(data, (y * W + x) * 4);
+      const above = lum(data, ((y - 4) * W + x) * 4);
+      const below = lum(data, ((y + 4) * W + x) * 4);
+      if (Math.min(above, below) - here > 35) hit++;
+    }
+    if (hit >= 52) return y; // of 64; the first line of text can sit right under it
+  }
+  return -1;
+}
+
+function erasePanel(data, top) {
+  const b = { x: PANEL.x, y: top, w: PANEL.w, h: PANEL.bottom - top };
+  const n = b.w * b.h;
+  const { val, dist, spread } = surface(data, b);
+  const strong = dist.map((d) => (d > Math.max(70, spread * 8) ? 1 : 0));
+  // Frame and pills are the large shapes that reach the edge of the area.
+  const frame = new Uint8Array(n);
+  for (const c of shapes(strong, b.w, b.h)) {
+    const edge = c.x0 === 0 || c.y0 === 0 || c.x1 === b.w - 1 || c.y1 === b.h - 1;
+    if (edge && (c.w > 60 || c.h > b.h * 0.45)) for (const s of c.px) frame[s] = 1;
+  }
+  const near = grow(frame, b.w, b.h, 2);
+  const soft = grow(frame, b.w, b.h, 3);
+  // inside the border lines only text can reach the frame: always repaint
+  for (let y = 3; y < 622 - top; y++) {
+    for (let x = y < 20 ? 24 : 13; x < (y < 20 ? 410 : 448); x++) near[y * b.w + x] = soft[y * b.w + x] = 0;
+  }
+  const grain = Math.min(3, spread * 0.6);
+  for (let s = 0; s < n; s++) {
+    if (near[s]) continue;
+    const a = soft[s] ? 0.5 : 1;
+    const h = Math.sin(s * 12.9898) * 43758.5453;
+    const g = (h - Math.floor(h) - 0.5) * 2 * grain;
+    for (let c = 0; c < 3; c++) data[idx(b, s) + c] = data[idx(b, s) + c] * (1 - a) + (val[s * 3 + c] + g) * a;
   }
 }
 
-// Erase the ink inside `box`. `inside(x,y)` limits the area.
-// - Strong ink (far from the background colour) forms shapes; faint shading
-//   can't link a letter to a border because it isn't strong ink.
-// - Shapes that touch the edge of the area and are long (borders, frame
-//   edges), or are bigger than maxW x maxH, are kept.
-// - Every other shape is erased with its whole bounding box (plus `grow`),
-//   which also removes light text inside dark labels such as "Level 1+".
-// - The hole is filled from clean background only (pixels within
-//   `threshold` of the background colour).
-function eraseInk(data, box, inside, { threshold = 90, strong = 200, maxW = 170, maxH = 44, grow = 2, keepEdge = true, bgInside = null } = {}) {
-  const bw = box.w; const bh = box.h; const n = bw * bh;
-  const bg = modeColor(data, box, bgInside || inside, !!bgInside);
-  const region = new Uint8Array(n);
-  const dist = new Uint16Array(n);
-  for (let y = 0; y < bh; y++) {
-    for (let x = 0; x < bw; x++) {
-      const X = box.x + x; const Y = box.y + y;
-      if (!inside(X, Y)) continue;
-      const s = y * bw + x; region[s] = 1;
-      const i = (Y * W + X) * 4;
-      dist[s] = Math.abs(data[i] - bg[0]) + Math.abs(data[i + 1] - bg[1]) + Math.abs(data[i + 2] - bg[2]);
-    }
-  }
-  const isInk = (s) => region[s] && dist[s] > strong;
-  const kept = new Uint8Array(n);
-  const erase = new Uint8Array(n);
-  const seen = new Uint8Array(n); const stack = [];
+// Letters are near-black, letter-sized and share one line; ornaments are
+// coloured, off the line, or larger. Returns false if no name was found.
+function eraseName(data) {
+  const b = NAME;
+  const n = b.w * b.h;
+  const { val, dist, spread } = surface(data, b);
+  const dark = new Uint8Array(n);
   for (let s = 0; s < n; s++) {
-    if (!isInk(s) || seen[s]) continue;
-    const comp = []; let minx = bw; let maxx = 0; let miny = bh; let maxy = 0;
-    stack.push(s); seen[s] = 1;
-    while (stack.length) {
-      const q = stack.pop(); comp.push(q);
-      const qx = q % bw; const qy = (q - qx) / bw;
-      if (qx < minx) minx = qx; if (qx > maxx) maxx = qx; if (qy < miny) miny = qy; if (qy > maxy) maxy = qy;
-      if (qx > 0 && isInk(q - 1) && !seen[q - 1]) { seen[q - 1] = 1; stack.push(q - 1); }
-      if (qx < bw - 1 && isInk(q + 1) && !seen[q + 1]) { seen[q + 1] = 1; stack.push(q + 1); }
-      if (qy > 0 && isInk(q - bw) && !seen[q - bw]) { seen[q - bw] = 1; stack.push(q - bw); }
-      if (qy < bh - 1 && isInk(q + bw) && !seen[q + bw]) { seen[q + bw] = 1; stack.push(q + bw); }
-    }
-    let touches = false;
-    if (keepEdge) for (const q of comp) {
-      const qx = q % bw; const qy = (q - qx) / bw;
-      if (qx === 0 || qy === 0 || qx === bw - 1 || qy === bh - 1
-        || !region[q - 1] || !region[q + 1] || !region[q - bw] || !region[q + bw]) { touches = true; break; }
-    }
-    const cw = maxx - minx + 1; const ch = maxy - miny + 1;
-    const long = cw > 60 || ch > 50; // borders and frame edges are long; stray letters are not
-    if ((touches && long) || cw > maxW || ch > maxH) { for (const q of comp) kept[q] = 1; continue; }
-    for (let y = Math.max(0, miny - grow); y <= Math.min(bh - 1, maxy + grow); y++) {
-      for (let x = Math.max(0, minx - grow); x <= Math.min(bw - 1, maxx + grow); x++) erase[y * bw + x] = 1;
-    }
+    const i = idx(b, s);
+    dark[s] = lum(data, i) < 85 && chroma(data, i) < 45 && lum(val, s * 3) - lum(data, i) > 60 ? 1 : 0;
   }
-  const R = new Float32Array(n); const G = new Float32Array(n); const B = new Float32Array(n); const A = new Float32Array(n);
-  let any = false; let known = 0;
+  // ornaments at the banner's ends are parts of large shapes
+  const orn = new Uint8Array(n);
+  for (const c of shapes(dist.map((d) => (d > 150 ? 1 : 0)), b.w, b.h)) {
+    if (c.h > 34 || c.x0 === 0 || c.x1 === b.w - 1) for (const s of c.px) orn[s] = 1;
+  }
+  const atEnd = (c) => c.x0 < 70 || c.x1 > b.w - 70;
+  const all = shapes(dark, b.w, b.h).filter((c) => c.px.length >= 3 && c.w <= 60 && c.h <= 32 && !(atEnd(c) && orn[c.px[0]]));
+  const body = all.filter((c) => c.h >= 9 && c.y0 >= 10 && c.y1 <= 43 && c.x1 > b.w * 0.2 && c.x0 < b.w * 0.8);
+  if (!body.length) return false;
+  const mid = (list) => list.sort((p, q) => p - q)[list.length >> 1];
+  const y0 = mid(body.map((c) => c.y0));
+  const y1 = mid(body.map((c) => c.y1));
+  const onLine = all.filter((c) => c.y0 >= y0 - 9 && c.y1 <= y1 + 9 && c.y0 <= y1 + 3 && c.y1 >= y0 - 8);
+  // letters run outwards from the middle without big gaps
+  const centre = b.w / 2;
+  const gap = (c) => Math.max(0, c.x0 - centre, centre - c.x1);
+  const run = [onLine.sort((p, q) => gap(p) - gap(q))[0]];
+  if (!run[0] || gap(run[0]) > 60) return false;
+  let { x0, x1 } = run[0];
+  for (const c of onLine) {
+    if (c === run[0] || c.x0 > x1 + 22 || c.x1 < x0 - 22) continue;
+    run.push(c); x0 = Math.min(x0, c.x0); x1 = Math.max(x1, c.x1);
+  }
+  const core = new Uint8Array(n);
+  for (const c of run) for (const s of c.px) core[s] = 1;
+  const mask = grow(core, b.w, b.h, 3);
+  // add thin strokes and soft edges next to a letter; keep everything else
+  const far = dist.map((d) => (d > Math.max(24, spread * 3) ? 1 : 0));
+  const reach = grow(core, b.w, b.h, 6);
+  for (const c of shapes(far, b.w, b.h)) {
+    const letter = c.px.some((s) => core[s]);
+    if (letter) { for (const s of c.px) if (reach[s]) mask[s] = 1; } else if (c.px.length > 25) for (const s of c.px) mask[s] = 0;
+  }
+  // stop at the banner's edge lines
+  const line = (y) => {
+    let k = 0;
+    for (let x = x0; x <= x1; x++) if (dist[y * b.w + x] > 60) k++;
+    return k > (x1 - x0) * 0.75;
+  };
+  let lo = y0 - 3;
+  let hi = y1 + 3;
+  while (lo > 0 && !line(lo)) lo--;
+  while (hi < b.h - 1 && !line(hi)) hi++;
+  const skip = grow(dist.map((d) => (d > 60 ? 1 : 0)), b.w, b.h, 1);
   for (let s = 0; s < n; s++) {
-    if (!region[s] || kept[s]) erase[s] = 0;
-    const x = s % bw; const y = (s - x) / bw; const i = ((box.y + y) * W + box.x + x) * 4;
-    R[s] = data[i]; G[s] = data[i + 1]; B[s] = data[i + 2];
-    A[s] = region[s] && !erase[s] && dist[s] <= threshold ? 1 : 0;
-    if (A[s]) known++;
-    if (erase[s]) any = true;
+    const y = Math.floor(s / b.w);
+    if (y <= lo || y >= hi || (!core[s] && (y === lo + 1 || y === hi - 1))) mask[s] = 0;
+    if (mask[s]) skip[s] = 0;
   }
-  if (!any) return;
-  if (!known) { // nothing clean to sample: use the area's main colour
-    for (let s = 0; s < n; s++) if (region[s]) { R[s] = bg[0]; G[s] = bg[1]; B[s] = bg[2]; A[s] = 1; }
-  }
-  pushPull(bw, bh, R, G, B, A);
-  for (let s = 0; s < n; s++) {
-    if (!erase[s]) continue;
-    const x = s % bw; const y = (s - x) / bw; const i = ((box.y + y) * W + box.x + x) * 4;
-    data[i] = R[s]; data[i + 1] = G[s]; data[i + 2] = B[s];
-  }
+  patch(data, b, mask, skip);
+  return true;
 }
 
-// A slot holds a stat pill if its upper rows (over the light text box) are mostly dark.
-function hasPill(data, slot) {
-  let dark = 0; let n = 0;
-  for (let y = slot.y + 4; y <= slot.y + 14; y += 2) {
-    for (let x = slot.x + 8; x < slot.x + slot.w - 8; x += 2) { n++; if (lum(data, (y * W + x) * 4) < 80) dark++; }
+function eraseDigits(data, b) {
+  const n = b.w * b.h;
+  const core = new Uint8Array(n);
+  for (let s = 0; s < n; s++) {
+    const inside = !b.r || (b.x + (s % b.w) - 55) ** 2 + (b.y + Math.floor(s / b.w) - 52) ** 2 < b.r * b.r;
+    core[s] = inside && low(data, idx(b, s)) > b.min ? 1 : 0;
   }
-  return dark / n > 0.3; // icons and digits cover part of a pill; plain text box is ~0
+  // search box plus margin, so there is clean colour all around the digit
+  const o = { x: b.x - 6, y: b.y - 6, w: b.w + 12, h: b.h + 12 };
+  const m = new Uint8Array(o.w * o.h);
+  for (const c of shapes(core, b.w, b.h)) {
+    if (c.px.length < 4 || !c.px.some((s) => low(data, idx(b, s)) > b.seed)) continue;
+    for (const s of c.px) m[(Math.floor(s / b.w) + 6) * o.w + (s % b.w) + 6] = 1;
+  }
+  const mask = grow(m, o.w, o.h, b.grow);
+  if (b.outline) { // the digit's dark outline and shadow
+    const reach = grow(m, o.w, o.h, 8);
+    const dark = mask.map((v, s) => (reach[s] && s < o.w * (o.h - 9) && lum(data, idx(o, s)) < 95 ? 1 : 0));
+    grow(dark, o.w, o.h, 1).forEach((v, s) => { if (v) mask[s] = 1; });
+  }
+  patch(data, o, mask);
 }
 
-const inRect = (r, x, y) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+// Numbers and "Fast"/"Slow": white shapes sitting in a pill's black.
+function eraseStats(data) {
+  const b = { x: 300, y: 624, w: 188, h: 46 };
+  const n = b.w * b.h;
+  const white = new Uint8Array(n);
+  const notBlack = new Uint8Array(n);
+  for (let s = 0; s < n; s++) {
+    const i = idx(b, s);
+    white[s] = low(data, i) > 120 && chroma(data, i) < 75 ? 1 : 0;
+    notBlack[s] = lum(data, i) > 40 ? 1 : 0;
+  }
+  const core = new Uint8Array(n);
+  for (const c of shapes(white, b.w, b.h)) {
+    if (!c.px.some((s) => low(data, idx(b, s)) > 215)) continue; // icons are tinted
+    if (c.h < 9 || c.h > 28 || c.w > 60 || c.x0 < 3 || c.y0 < 3 || c.x1 > b.w - 4 || c.y1 > b.h - 4) continue;
+    let black = 0;
+    let all = 0;
+    for (let y = c.y0 - 3; y <= c.y1 + 3; y++) {
+      for (let x = c.x0 - 3; x <= c.x1 + 3; x++) {
+        if (y > c.y0 - 3 && y < c.y1 + 3 && x > c.x0 - 3 && x < c.x1 + 3) continue;
+        all++; if (lum(data, idx(b, y * b.w + x)) < 24) black++;
+      }
+    }
+    if (black / all > 0.45) for (const s of c.px) core[s] = 1;
+  }
+  const mask = grow(core, b.w, b.h, 3);
+  patch(data, b, mask, notBlack);
+}
 
-function drawBox(g, img, reg) {
-  const r = 10;
+function drawBox(g, img, r) {
   g.save();
   g.beginPath();
-  g.moveTo(reg.x + r, reg.y);
-  g.arcTo(reg.x + reg.w, reg.y, reg.x + reg.w, reg.y + reg.h, r);
-  g.arcTo(reg.x + reg.w, reg.y + reg.h, reg.x, reg.y + reg.h, r);
-  g.arcTo(reg.x, reg.y + reg.h, reg.x, reg.y, r);
-  g.arcTo(reg.x, reg.y, reg.x + reg.w, reg.y, r);
-  g.closePath();
+  g.roundRect(r.x, r.y, r.w, r.h, 10);
   g.clip();
   g.filter = 'blur(14px)'; g.drawImage(img, 0, 0, W, H); g.filter = 'none';
-  g.fillStyle = 'rgba(14,16,22,0.82)'; g.fillRect(reg.x, reg.y, reg.w, reg.h);
+  g.fillStyle = 'rgba(14,16,22,0.82)'; g.fillRect(r.x, r.y, r.w, r.h);
   g.strokeStyle = 'rgba(255,255,255,0.18)'; g.lineWidth = 2; g.stroke();
   g.restore();
 }
 
-// Draws the erased card onto `canvas`. Returns false if the image pixels
-// can't be read (no CORS), so the caller can fall back to another view.
-// opts.keepName: leave the name visible (after the name question).
-// opts.fullArt: the printing is full-art; cover name and text with boxes.
+// Draws the erased card onto `canvas`. Returns false if the image's pixels
+// can't be read (no CORS), so the caller can fall back to plain covers.
+// opts.keepName: leave the name (after the name question).
+// opts.fullArt: this printing is full-art.
 export function eraseCard(img, canvas, kind, opts = {}) {
   canvas.width = W;
   canvas.height = H;
-  const g = canvas.getContext('2d');
+  const g = canvas.getContext('2d', { willReadFrequently: true });
   g.drawImage(img, 0, 0, W, H);
-  let imageData;
-  try { imageData = g.getImageData(0, 0, W, H); } catch { return false; }
-  const data = imageData.data;
-  const base = ERASE_TEMPLATES[kind] || ERASE_TEMPLATES.default;
-  const t = opts.fullArt && kind !== 'mastery' ? { ...FULL_ART, circles: base.circles } : base;
-
-  // Stat pills: erase light marks (digits, icons) inside each pill present.
-  const pills = (t.stats || []).filter((slot) => hasPill(data, slot));
-  // Rules text: everything in the text box except the pills.
-  if (t.text) {
-    const inPill = (x, y) => pills.some((p) => inRect(p, x, y));
-    eraseInk(data, t.text, (x, y) => !inPill(x, y), { maxW: 440, maxH: 150 });
+  let image;
+  try { image = g.getImageData(0, 0, W, H); } catch { return false; }
+  const { data } = image;
+  const boxes = [];
+  if (kind === 'mastery') {
+    boxes.push(MASTERY.text);
+    if (!opts.keepName) boxes.push(MASTERY.name);
+  } else {
+    const bar = opts.fullArt ? -1 : findTypeBar(data);
+    if (bar > 0) {
+      eraseStats(data);
+      erasePanel(data, bar);
+    } else boxes.push(BOX.text);
+    if (!opts.keepName && (opts.fullArt || !eraseName(data))) boxes.push(BOX.name);
+    for (const d of kind === 'champion' ? [LEVEL, CHAMP_COST] : [COST]) eraseDigits(data, d);
   }
-  for (const p of pills) {
-    const cy = p.y + p.h / 2; const rr = p.h / 2 - 5; // inside the pill's light outline
-    const inside = (x, y) => {
-      const dx = x < p.x + rr ? p.x + rr - x : x > p.x + p.w - rr ? x - (p.x + p.w - rr) : 0;
-      return dx * dx + (y - cy) ** 2 <= rr * rr;
-    };
-    eraseInk(data, p, inside, { threshold: 70, strong: 120, maxW: 80, maxH: 40, grow: 1, keepEdge: false });
-  }
-  if (t.name && !opts.keepName) eraseInk(data, t.name, () => true, { maxW: 330, maxH: 44 });
-  for (const c of t.circles || []) {
-    const box = { x: Math.floor(c.cx - c.r), y: Math.floor(c.cy - c.r), w: Math.ceil(c.r * 2) + 1, h: Math.ceil(c.r * 2) + 1 };
-    const d2 = (x, y) => (x - c.cx) ** 2 + (y - c.cy) ** 2;
-    eraseInk(data, box, (x, y) => d2(x, y) <= c.r * c.r, {
-      threshold: 110, strong: 160, maxW: 60, maxH: 60, grow: 2, keepEdge: false,
-      bgInside: (x, y) => d2(x, y) >= c.ring[0] ** 2 && d2(x, y) <= c.ring[1] ** 2,
-    });
-  }
-  g.putImageData(imageData, 0, 0);
-  for (const b of t.boxes || []) drawBox(g, img, b);
-  if (t.nameBox && !opts.keepName) drawBox(g, img, t.nameBox);
+  g.putImageData(image, 0, 0);
+  for (const r of boxes) drawBox(g, img, r);
   return true;
 }
