@@ -38,9 +38,9 @@ The phone never calls the card search API. A nightly GitHub Action does:
 | Other nights | Only cards and printings changed since the last sync | 2 requests |
 | Once a week | Fractal of Insight's Cards page | 1 request |
 
-The script sends a `User-Agent` naming the app and your repo. It backs off on errors (honouring `Retry-After`), and keeps the previous data if anything fails. The result is `public/data/cards.json` (about 1.5 MB, roughly 400 KB as sent compressed by GitHub Pages), which each phone downloads once and stores. Phones check the tiny `manifest.json` at most once a day.
+The script sends a `User-Agent` naming the app and your repo. It backs off on errors (honouring `Retry-After`), and keeps the previous data if anything fails or if a reply is missing more than a tenth of the cards (set `ALLOW_SHRINK: '1'` in the sync step's `env` to accept a smaller list). Pushing code only redeploys the site; it doesn't sync. The result is `public/data/cards.json` (roughly 300 KB as sent compressed by GitHub Pages), which each phone downloads once and stores. Phones check the tiny `manifest.json` at most once a day.
 
-Card **images** do load from `api.gatcg.com`. Each one downloads once per phone and is then cached. The app prefetches only the next 3 cards. "Save images for offline" in Stats downloads the current pool's images on request, two at a time with a pause between.
+Card **images** do load from `api.gatcg.com`. Each one downloads once per phone and is then cached. The app prefetches only the next 3 cards. "Save images for offline" in Stats downloads the current pool's missing images on request, one per second.
 
 ### Be a good neighbour
 
@@ -78,6 +78,7 @@ Tests (no network needed):
 
 ```
 node test/sync.test.mjs                       # sync script against a stub API
+node test/logic.test.mjs                      # scheduling, answer choices, effect text, image cache
 node test/make-fixture.mjs /tmp/site          # test site with 100 real Phantom Monarchs cards
 node test/ui.test.mjs /tmp/site /tmp/shots    # phone-sized browser test (needs Playwright + Chrome)
 ```
