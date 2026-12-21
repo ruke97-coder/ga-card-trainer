@@ -118,6 +118,7 @@ try {
     assert.ok((await page.locator('.cardwrap').boundingBox()).height > 300, 'reveal shows the full-size card');
     if (k === 0) { await page.waitForTimeout(500); await step('05-reveal'); }
     await page.getByRole('button', { name: 'Next' }).click();
+    await page.waitForTimeout(400); // taps right after Next are ignored
   }
   await page.locator('[data-action="quit"]').click();
   await page.getByRole('button', { name: /Review/ }).waitFor();
@@ -128,7 +129,7 @@ try {
     if (await page.getByText('Session done').count()) break;
     const fx = page.locator('.choice.fx:not([disabled])');
     const nm = page.locator('.choice:not(.fx):not([disabled])');
-    if (await page.locator('.reveal .name').count()) { await page.getByRole('button', { name: 'Next' }).click(); continue; }
+    if (await page.locator('.reveal .name').count()) { await page.getByRole('button', { name: 'Next' }).click(); await page.waitForTimeout(400); continue; }
     if (await fx.count()) { await fx.nth(guard % 2).click(); await page.waitForTimeout(1400); continue; }
     if (await nm.count()) { await nm.nth(guard % 3).click(); await page.waitForTimeout(1200); continue; }
     await page.waitForTimeout(300);
@@ -174,6 +175,99 @@ try {
   assert.equal(await page.locator('#card-size').inputValue(), '40', 'size survives a reload');
   await step('10-offline-home');
   await context.setOffline(false);
+
+  // ---- bug checks, each in a fresh browser profile
+  const fresh = async (options = {}, init) => {
+    const c = await browser.newContext({ ...devices['Pixel 7'], ...options });
+    if (init) await c.addInitScript(init);
+    await c.route('https://api.gatcg.com/cards/images/**', (r) => r.fulfill({ status: 200, body: placeholder, headers: { 'content-type': 'image/jpeg', 'access-control-allow-origin': '*' } }));
+    const p = await c.newPage();
+    p.said = [];
+    p.on('dialog', (d) => { p.said.push(d.message()); d.accept(); });
+    p.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    return p;
+  };
+  const play = async (p, mode = 'practice') => { await p.goto(base); await p.locator(`[data-action="${mode}"]:not([disabled])`).click(); await p.locator('.choice').first().waitFor(); };
+  const toReveal = async (p) => { await p.locator('.choice').first().click(); await p.waitForSelector('.choice.fx, .reveal'); if (await p.locator('.choice.fx').count()) await p.locator('.choice.fx').first().click(); await p.locator('.reveal .name').waitFor(); };
+  const db = (p, store, fn, arg) => p.evaluate(([st, f, a]) => new Promise((done) => { const q = indexedDB.open('ga-trainer'); q.onsuccess = () => { const t = q.result.transaction(st, 'readwrite'); const r = new Function('s', 'a', `return ${f}`)(t.objectStore(st), a); t.oncomplete = () => { q.result.close(); done(r?.result); }; }; }), [store, fn, arg]);
+  let p;
+
+  // storage blocked: still playable, and says so
+  p = await fresh({}, () => { Object.defineProperty(window, 'indexedDB', { get: () => ({ open() { throw new Error('denied'); } }) }); });
+  await play(p); await toReveal(p); await p.goto(base);
+  await p.getByText("progress won't be saved").waitFor();
+  await p.context().close();
+
+  // leaving mid-card keeps the answer; a new session isn't disturbed by the old one
+  p = await fresh(); await play(p, 'review');
+  await p.locator('.choice').first().click();
+  await p.locator('[data-action="quit"]').click();
+  await p.locator('[data-action="practice"]').click();
+  await p.waitForTimeout(1500);
+  assert.equal(await p.locator('.prompt').innerText(), "What's this card called?", 'new session stays on its first question');
+  assert.equal(await db(p, 'progress', 's.count()'), 1, 'the answer given before leaving is saved');
+  await p.context().close();
+
+  // double tap on Next, slanted scroll, sideways swipe
+  p = await fresh(); await play(p); await toReveal(p); await p.waitForTimeout(700);
+  const swipe = (dx, dy) => p.evaluate(([x, y]) => { const a = document.querySelector('.reveal'); const t = (cx, cy) => new Touch({ identifier: 1, target: a, clientX: cx, clientY: cy }); a.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [t(300, 700)], changedTouches: [t(300, 700)] })); a.dispatchEvent(new TouchEvent('touchend', { bubbles: true, touches: [], changedTouches: [t(300 + x, 700 + y)] })); }, [dx, dy]);
+  await swipe(-80, -500);
+  assert.ok(await p.locator('.reveal').count(), 'slanted scroll stays on the answer');
+  const nx = await p.locator('[data-action="next"]').boundingBox();
+  await p.touchscreen.tap(nx.x + nx.width / 2, nx.y + nx.height / 2); await p.waitForTimeout(100);
+  await p.touchscreen.tap(nx.x + nx.width / 2, nx.y + nx.height / 2); await p.waitForTimeout(200);
+  assert.equal(await p.locator('.choice[disabled]').count(), 0, 'double tap does not answer the next card');
+  await p.waitForTimeout(200); await toReveal(p); await swipe(-120, 10);
+  assert.equal(await p.locator('.reveal').count(), 0, 'sideways swipe goes to the next card');
+
+  // backups: a damaged one changes nothing, a good one loads
+  await p.goto(base); await p.locator('[data-action="stats"]').click();
+  const give = async (progress) => { await p.setInputFiles('#import-file', { name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ app: 'ga-card-trainer', progress, settings: { length: 'x', cardSize: 30 } })) }); await p.waitForTimeout(400); };
+  const had = await db(p, 'progress', 's.count()');
+  assert.ok(had > 0);
+  await give([{ id: 'ok', n: { box: 1 } }, { n: { box: 1 } }]);
+  assert.match(p.said.at(-1), /not changed/);
+  assert.equal(await db(p, 'progress', 's.count()'), had, 'damaged backup leaves progress alone');
+  await give(['a', 'b', 'c', 'd', 'e'].map((id) => ({ id, n: { box: 2, due: 5, right: 1, wrong: 0 }, e: { box: 1 } })));
+  assert.equal(await db(p, 'progress', 's.count()'), 5);
+  const kept = await db(p, 'kv', "s.get('settings')");
+  assert.equal(kept.length, 20); assert.equal(kept.cardSize, 30);
+  // reset also gives back today's new cards
+  await db(p, 'kv', "s.put({ date: a, count: 20 }, 'newToday')", await p.evaluate(() => new Date().toLocaleDateString('sv')));
+  await p.goto(base); await p.getByText('0 new today').waitFor();
+  await p.locator('[data-action="stats"]').click(); await p.locator('[data-action="reset"]').click(); await p.waitForTimeout(300);
+  await p.goto(base); await p.getByText('20 new today').waitFor();
+
+  // a failed data download is tried again on the next visit
+  await db(p, 'kv', "(s.put(0, 'lastCheck'), s.put('old', 'version'))");
+  await p.route('**/data/cards.json', (r) => r.abort()); await p.goto(base); await p.getByText('Offline: using').waitFor();
+  await p.unroute('**/data/cards.json'); await p.goto(base); await p.waitForTimeout(800);
+  assert.notEqual(await db(p, 'kv', "s.get('version')"), 'old', 'retried straight away');
+
+  // offline images: skips saved ones, one per second, a second tap does nothing
+  await p.evaluate(async (keep) => { const d = await (await fetch('data/cards.json')).json(); const c = await caches.open('card-images-v1'); for (const k of await c.keys()) await c.delete(k); const ids = [...new Set(d.cards.flatMap((x) => x.ed.map((e) => e.i)))]; const Q = await import('./js/quiz.js'); const shown = Q.buildPool(d.cards, Q.DEFAULT_SETTINGS).map((x) => Q.quizEdition(x, null, {}).i); for (const i of ids) if (!shown.slice(0, keep).includes(i)) await c.put(`https://api.gatcg.com/cards/images/${i}.jpg`, new Response('x')); }, 3);
+  await p.locator('[data-action="stats"]').click(); const t0 = Date.now(); const asked = p.said.length;
+  await p.locator('[data-action="offline"]').click(); await p.locator('[data-action="offline"]').click();
+  await p.getByText('Done: 3 images saved').waitFor({ timeout: 9000 });
+  assert.ok(Date.now() - t0 > 2500, 'one per second'); assert.equal(p.said.length - asked, 1, 'asked once');
+  await p.context().close();
+
+  // the day ends at local midnight: 4:30 pm Pacific is already tomorrow in UTC
+  p = await fresh({ timezoneId: 'America/Los_Angeles' }); await p.clock.setFixedTime(new Date('2026-12-22T00:30:00Z'));
+  await p.goto(base); await p.locator('[data-action="review"]').waitFor();
+  await db(p, 'kv', "s.put({ date: '2026-12-21', count: 20 }, 'newToday')");
+  await p.goto(base); await p.getByText('0 new today').waitFor();
+  await p.context().close();
+
+  // erasing runs in the background, and still works on phones that can't do that
+  p = await fresh(); await play(p); await p.locator('.cardwrap.painted').waitFor();
+  assert.equal(p.workers().length, 1, 'background worker in use');
+  await p.waitForTimeout(1500); await p.locator('.choice').first().click(); await p.waitForSelector('.choice.fx, .reveal');
+  assert.ok(await p.locator('.cardwrap.ready').count(), 'next step was prepared ahead');
+  await p.context().close();
+  for (const cut of [() => { delete window.OffscreenCanvas; }, () => { window.Worker = class { constructor() { setTimeout(() => this.onerror?.(new Event('error')), 50); } postMessage() {} terminate() {} }; }]) {
+    p = await fresh({}, cut); await play(p); await p.locator('.cardwrap.painted').waitFor({ timeout: 5000 }); await p.context().close();
+  }
 
   assert.deepEqual(errors, [], 'no page errors');
   console.log(`UI test passed. Image requests: ${imageHits}. Screenshots in ${shots}`);

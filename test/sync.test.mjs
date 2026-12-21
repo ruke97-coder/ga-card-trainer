@@ -28,7 +28,9 @@ globalThis.__calls = [];
 globalThis.fetch = async (url, opts) => {
   globalThis.__calls.push(String(url));
   const u = new URL(url);
+  if (u.hostname === 'fractalofin.site' && process.env.TEST_FRACTAL_DOWN) return new Response('down', { status: 404 });
   if (u.hostname === 'fractalofin.site') return new Response(fractal, { status: 200 });
+  if (u.pathname === '/cards/search' && process.env.TEST_CARDS) return Response.json({ data: all.slice(0, +process.env.TEST_CARDS), has_more: false });
   if (u.pathname === '/cards/search') {
     if (u.searchParams.get('last_update')) {
       const changed = { ...all[1], name: 'Card 1 (errata)' };
@@ -46,7 +48,7 @@ process.on('exit', () => console.error('REQUESTS ' + globalThis.__calls.length +
 const stubFile = path.join(work, 'stub.mjs');
 await (await import('node:fs/promises')).writeFile(stubFile, stub);
 
-const run = (args) => { const r = spawnSync('node', ['--import', stubFile, path.join(work, 'scripts', 'sync.mjs'), ...args], { cwd: work, encoding: 'utf8' }); if (r.status !== 0) { console.error(r.stderr); throw new Error('sync exited ' + r.status); } return r.stdout + r.stderr; };
+const run = (args, env = {}, fails = false) => { const r = spawnSync('node', ['--import', stubFile, path.join(work, 'scripts', 'sync.mjs'), ...args], { cwd: work, encoding: 'utf8', env: { ...process.env, ...env } }); if (fails) { assert.notEqual(r.status, 0); return r.stderr; } if (r.status !== 0) { console.error(r.stderr); throw new Error('sync exited ' + r.status); } return r.stdout + r.stderr; };
 
 // 1) Full sync
 let out = run([]);
@@ -57,8 +59,8 @@ assert.equal(snap1.cards.length, 73);
 assert.equal(man1.cardCount, 73);
 const aella = snap1.cards.find((c) => c.id === 'c5');
 assert.equal(aella.std, 0, 'banned card flagged non-standard');
-assert.equal(aella.fr.a, 105, "fractal row matched despite the apostrophe entity");
-assert.equal(snap1.cards.find((c) => c.id === 'c6').sp, 'fast');
+assert.equal(aella.fr.r, 15, "fractal row matched despite the apostrophe entity");
+assert.ok(!('sp' in aella) && !('pw' in aella), 'fields the app never uses are left out');
 assert.equal(snap1.cards.find((c) => c.id === 'c0').ed[0].i, 'e0');
 assert.ok(snap1.fractal && snap1.fractal.matched === 73);
 const metaCount = snap1.cards.filter((c) => c.fr?.k === 2).length;
@@ -73,4 +75,31 @@ assert.equal(snap2.cards.length, 74, 'new card from the edition delta added');
 assert.equal(snap2.cards.find((c) => c.id === 'c1').n, 'Card 1 (errata)');
 assert.ok(snap2.cards.find((c) => c.id === 'c1').fr, 'competitive data kept on changed card');
 assert.equal(snap2.lastFull, snap1.lastFull);
+
+// 3) Weekly pull while Fractal of Insight is down: old stats stay, and the next night tries again
+const read = async () => JSON.parse(await readFile(path.join(work, 'public', 'data', 'cards.json'), 'utf8'));
+const tiers = (s) => s.cards.filter((c) => c.fr?.k === 2).length;
+run(['--full'], { TEST_FRACTAL_DOWN: '1' });
+const snap3 = await read();
+assert.equal(tiers(snap3), metaCount, 'competitive stats survive a Fractal outage');
+assert.equal(snap3.fractal.at, snap2.fractal.at);
+const { writeFile } = await import('node:fs/promises');
+snap3.fractal.at = new Date(Date.now() - 8 * 864e5).toISOString();
+await writeFile(path.join(work, 'public', 'data', 'cards.json'), JSON.stringify(snap3));
+run([]);
+assert.ok(Date.now() - new Date((await read()).fractal.at) < 6e4, 'stats read again on the next nightly run');
+
+// 4) Empty or cut-off replies never replace good data
+const good = await readFile(path.join(work, 'public', 'data', 'cards.json'), 'utf8');
+for (const n of ['0.5', '20']) {
+  const err = run(['--full'], { TEST_CARDS: n }, true);
+  assert.match(err, /no cards|keeping the old data/);
+  assert.equal(await readFile(path.join(work, 'public', 'data', 'cards.json'), 'utf8'), good);
+}
+
+// 5) A snapshot with the old unused fields is slimmed on the next nightly run
+const old = JSON.parse(good); for (const c of old.cards) { c.pw = 1; c.st = ['X']; if (c.fr) c.fr.a = 5; }
+await writeFile(path.join(work, 'public', 'data', 'cards.json'), JSON.stringify(old));
+run([]);
+assert.ok((await read()).cards.every((c) => !('pw' in c) && !('st' in c) && !(c.fr && 'a' in c.fr)));
 console.log('\nAll sync tests passed.');
