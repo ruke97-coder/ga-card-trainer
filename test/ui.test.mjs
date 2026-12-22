@@ -41,7 +41,7 @@ page.on('console', (m) => { if (m.type() === 'error' && !/favicon/.test(m.text()
 page.on('dialog', (d) => d.accept());
 
 const base = `http://localhost:${PORT}/`;
-const step = async (name) => { await page.screenshot({ path: path.join(shots, `${name}.png`) }); };
+const step = async (name, on = page) => { await on.screenshot({ path: path.join(shots, `${name}.png`) }); };
 const poolCount = async () => Number((await page.locator('#poolcount').textContent()).replace(/\D/g, ''));
 
 try {
@@ -257,6 +257,54 @@ try {
   await p.goto(base); await p.locator('[data-action="review"]').waitFor();
   await db(p, 'kv', "s.put({ date: '2026-12-21', count: 20 }, 'newToday')");
   await p.goto(base); await p.getByText('0 new today').waitFor();
+  await p.context().close();
+
+  // hard mode: hint or reveal, for the name and then the effect
+  p = await fresh(); await p.goto(base);
+  assert.equal(await p.locator('[data-toggle="hard"]').isChecked(), false, 'off by default');
+  await p.locator('[data-toggle="hard"]').click({ force: true }); await p.waitForTimeout(200);
+  await p.goto(base); assert.ok(await p.locator('[data-toggle="hard"]').isChecked(), 'remembered');
+  await step('11-hard-home', p);
+  const tap = async (a) => { await p.waitForTimeout(400); await p.locator(`[data-action="${a}"]`).click(); };
+  const rec = () => db(p, 'progress', 's.getAll()');
+  await p.locator('[data-action="review"]').click(); await p.locator('.cardwrap.painted').waitFor();
+  assert.equal(await p.locator('.choice').count(), 0, 'no choices at first');
+  await step('12-hard-question', p);
+  await tap('hint'); assert.equal(await p.locator('.choice').count(), 4, 'hint shows the four names');
+  assert.equal(await p.locator('.pair').count(), 0);
+  await p.waitForTimeout(400); await p.locator('.choice').first().click();
+  await p.locator('.prompt', { hasText: 'What does it do?' }).waitFor();
+  assert.equal(await p.locator('.choice').count(), 0, 'effect starts without choices too');
+  await step('13-hard-effect', p);
+  await tap('hint'); assert.ok(await p.locator('.choice.fx').count() >= 2, 'hint shows the effects');
+  await p.waitForTimeout(400); await p.locator('.choice.fx').first().click();
+  await tap('next');
+  // reveal both: a double tap must not mark it, and nothing is saved until it's marked
+  await p.waitForTimeout(400); const rb = await p.locator('[data-action="reveal"]').boundingBox();
+  for (let k = 0; k < 2; k++) { await p.touchscreen.tap(rb.x + rb.width / 2, rb.y + rb.height / 2); await p.waitForTimeout(80); }
+  await p.locator('.prompt', { hasText: 'Did you know the name?' }).waitFor();
+  assert.equal((await rec()).length, 1);
+  await step('14-hard-name-revealed', p);
+  const shown = await p.locator('.answer-line b').innerText();
+  await tap('got'); assert.ok((await p.locator('.answer-line').innerText()).startsWith('✓'));
+  await tap('reveal'); await p.locator('.reveal .fxbox').waitFor();
+  assert.equal(await p.locator('.reveal .name').innerText(), shown);
+  assert.equal(await p.locator('[data-action="next"]').count(), 0, 'mark it before moving on');
+  await p.waitForTimeout(700); await step('15-hard-effect-revealed', p);
+  await p.keyboard.press('Enter'); assert.ok(await p.locator('.reveal').count(), 'Enter does not skip marking');
+  await tap('missed'); await p.waitForTimeout(200);
+  assert.equal(await p.locator('.reveal').count(), 0, 'marking moves to the next card');
+  const saved = (await rec()).find((r) => r.e.wrong === 1 && r.n.right === 1);
+  assert.ok(saved && saved.n.box === 2 && saved.e.box === 1, 'both marks saved for scheduling');
+  // leaving at the effect mark keeps the name
+  await tap('reveal'); await tap('got'); await tap('reveal'); await p.waitForTimeout(400);
+  await p.locator('[data-action="quit"]').click(); await p.waitForTimeout(400);
+  const recs = await rec();
+  assert.equal(recs.length, 3); assert.ok(recs.some((r) => r.n.right === 1 && r.e.right + r.e.wrong === 0));
+  // keyboard, in practice; a full session ends normally
+  await p.locator('[data-action="practice"]').click();
+  for (let k = 0; k < 90 && !(await p.getByText('Session done').count()); k++) { await p.waitForTimeout(370); await p.keyboard.press(await p.locator('[data-action="got"]').count() ? 'y' : 'r'); }
+  assert.equal(await p.locator('.stat b').nth(1).innerText(), '20/20');
   await p.context().close();
 
   // Ultra Rare printings: boxes only when the text sits on the art
