@@ -201,6 +201,7 @@ function renderHome() {
       <div class="row"><div class="grow"><b>${fmt(rc.pool)} cards</b> in your pool<br><span class="muted small">${esc(poolDescription())}</span></div>
       <button data-action="setup">Change</button></div>
     </section>
+    <section class="panel"><label class="toggle"><span><b>Hard mode</b><br><span class="muted small">No choices shown. Tap Hint for the four options, or Reveal for the answer.</span></span><input type="checkbox" data-toggle="hard" ${state.settings.hard ? 'checked' : ''}></label></section>
     <div class="btn-col">
       <button class="primary big" data-action="review" ${rc.due + rc.fresh ? '' : 'disabled'}>Review<small>${rc.due} due · ${rc.fresh} new today</small></button>
       <button class="big" data-action="practice" ${rc.pool ? '' : 'disabled'}>Practice<small>${Math.min(state.settings.length, rc.pool)} random cards, no scheduling</small></button>
@@ -354,7 +355,7 @@ function header() {
   const { i, queue, mode } = state.session;
   const pct = Math.round((i / queue.length) * 100);
   return `<div class="qhead"><button class="ghost" data-action="quit" style="min-height:40px;padding:6px 10px">✕</button>
-    <span>${mode === 'review' ? 'Review' : 'Practice'} · ${i + 1} / ${queue.length}</span><span></span></div>
+    <span>${mode === 'review' ? 'Review' : 'Practice'}${state.settings.hard ? ' · Hard' : ''} · ${i + 1} / ${queue.length}</span><span></span></div>
     <div class="progress"><div style="width:${pct}%"></div></div>`;
 }
 
@@ -365,13 +366,65 @@ function sizeSlider() {
     <output for="card-size">${v}%</output></label>`;
 }
 
+// The answer buttons. In hard mode they stay away until Hint is tapped.
+const choiceList = (ss, card) => `<div class="choices">${ss.step === 'name'
+  ? ss.nameChoices.map((c, k) => `<button class="choice" data-choice="${k}"><span class="key">${k + 1}</span>${esc(c.n)}</button>`).join('')
+  : ss.fxChoices.map((c, k) => `<button class="choice fx" data-choice="${k}">${renderEffect(c.fx, null, [...namesOf(c), ...namesOf(card)])}</button>`).join('')}</div>`;
+const askButtons = (ss, card) => (state.settings.hard
+  ? '<div class="pair"><button class="big" data-action="hint">Hint</button><button class="big" data-action="reveal">Reveal</button></div>'
+  : choiceList(ss, card));
+const judgeButtons = '<div class="pair"><button class="big missed" data-action="missed">✗ Missed it</button><button class="big got" data-action="got">✓ Got it</button></div>';
+
+// Hard mode buttons share a spot on screen, so ignore the second tap of a double tap.
+const tooSoon = (ss) => performance.now() < ss.quietUntil;
+const settle = (ss) => { ss.quietUntil = performance.now() + 350; };
+
+function hint() {
+  const ss = state.session;
+  const pair = app.querySelector('.pair');
+  if (!pair || ss.judge || tooSoon(ss)) return;
+  settle(ss);
+  pair.outerHTML = choiceList(ss, currentCard());
+}
+
+// Show the answer, then ask whether you knew it.
+function reveal() {
+  const ss = state.session;
+  const card = currentCard();
+  if (!app.querySelector('[data-action="reveal"]') || tooSoon(ss)) return;
+  settle(ss);
+  ss.judge = ss.step;
+  if (ss.step === 'effect' || !card.fx) { showReveal(); return; }
+  app.innerHTML = `
+    ${header()}
+    ${sizeSlider()}
+    ${cardVisual(card, '', { keepName: true })}
+    <p class="answer-line">It's <b>${esc(card.n)}</b></p>
+    <p class="prompt">Did you know the name?</p>
+    ${judgeButtons}`;
+  paintCards();
+}
+
+function judge(ok) {
+  const ss = state.session;
+  const card = currentCard();
+  if (!ss.judge || tooSoon(ss)) return;
+  settle(ss);
+  const what = ss.judge;
+  ss.judge = null;
+  if (what === 'name') ss.nameOk = ok; else ss.effectOk = ok;
+  if (what === 'name' && card.fx) { showEffectStep(); return; }
+  record(card, ss.nameOk, ss.effectOk);
+  next();
+}
+
 function showQuestion() {
   const ss = state.session;
   if (ss.i >= ss.queue.length) { finishSession(); return; }
   const card = currentCard();
   const avoid = state.lastWrong.get(card.id) || new Set();
   ss.step = 'name';
-  ss.nameOk = null; ss.effectOk = null; ss.recorded = false;
+  ss.nameOk = null; ss.effectOk = null; ss.recorded = false; ss.judge = null;
   ss.nameChoices = Q.nameChoices(card, state.cards, 'hard', avoid);
   ss.fxChoices = card.fx ? Q.effectChoices(card, state.cards, 'hard', avoid) : null;
   state.lastWrong.set(card.id, new Set([...ss.nameChoices, ...(ss.fxChoices || [])].map((c) => c.id).filter((id) => id !== card.id)));
@@ -380,7 +433,7 @@ function showQuestion() {
     ${sizeSlider()}
     ${cardVisual(card)}
     <p class="prompt">What's this card called?</p>
-    <div class="choices">${ss.nameChoices.map((c, k) => `<button class="choice" data-choice="${k}"><span class="key">${k + 1}</span>${esc(c.n)}</button>`).join('')}</div>`;
+    ${askButtons(ss, card)}`;
   paintCards().then(() => { if (state.session === ss) prepareAhead(); });
 }
 
@@ -419,7 +472,7 @@ function showEffectStep() {
     ${cardVisual(card, 'small', { keepName: true })}
     <p class="answer-line">${ss.nameOk ? '✓' : '✗'} It's <b>${esc(card.n)}</b></p>
     <p class="prompt">What does it do?</p>
-    <div class="choices">${ss.fxChoices.map((c, k) => `<button class="choice fx" data-choice="${k}">${renderEffect(c.fx, null, [...namesOf(c), ...namesOf(card)])}</button>`).join('')}</div>`;
+    ${askButtons(ss, card)}`;
   paintCards();
   window.scrollTo(0, 0);
 }
@@ -428,7 +481,7 @@ async function showReveal() {
   const ss = state.session;
   const card = currentCard();
   ss.step = 'reveal';
-  await record(card, ss.nameOk, ss.effectOk);
+  if (!ss.judge) await record(card, ss.nameOk, ss.effectOk);
   const fr = card.fr;
   const tierName = fr ? (fr.k === 2 ? 'Meta' : fr.k === 1 ? 'Seen recently' : 'Rarely played') : null;
   const res = (label, ok) => (ok == null ? '' : `<span class="pill ${ok ? 'ok' : 'no'}">${ok ? '✓' : '✗'} ${label}</span>`);
@@ -437,6 +490,7 @@ async function showReveal() {
     <div class="reveal">
       ${cardVisual(card, 'large', { keepName: true })}
       <div class="results">${res('Name', ss.nameOk)}${res('Effect', ss.effectOk)}</div>
+      ${ss.judge ? `<p class="prompt">Did you know the ${ss.judge}?</p>` : ''}
       <div class="name">${esc(card.n)}</div>
       <div class="fxbox">${renderEffect(card.fx, card.n)}</div>
       ${fr ? `<p class="meta-line">${tierName} · in ${fmt(fr.r)} decklists in ~60 days · <a href="https://fractalofin.site/card/${esc(fr.s)}.html" target="_blank" rel="noopener">Fractal</a></p>` : ''}
@@ -444,7 +498,9 @@ async function showReveal() {
         <button class="link" data-action="report">Erasing looks off?</button>
         <a class="small" href="https://index.gatcg.com/card/${esc(card.s)}" target="_blank" rel="noopener">Index ↗</a>
       </div>
-      <div class="sticky-bottom"><button class="primary big" data-action="next" style="width:100%">Next</button></div>
+      <div class="sticky-bottom">${ss.judge
+        ? judgeButtons
+        : '<button class="primary big" data-action="next" style="width:100%">Next</button>'}</div>
     </div>`;
   // Animate the reveal: show the erased card, then fade the real one in.
   const wrap = app.querySelector('.cardwrap');
@@ -676,6 +732,10 @@ app.addEventListener('click', async (ev) => {
     case 'review': startSession('review'); break;
     case 'practice': startSession('practice'); break;
     case 'next': next(); break;
+    case 'hint': hint(); break;
+    case 'reveal': reveal(); break;
+    case 'got': judge(true); break;
+    case 'missed': judge(false); break;
     case 'quit': history.back(); break;
     case 'retry': checkForUpdate(true); break;
     case 'update': checkForUpdate(true); break;
@@ -728,9 +788,13 @@ app.addEventListener('change', (ev) => {
   if (t.id === 'import-file' && t.files[0]) { importProgress(t.files[0]); t.value = ''; }
 });
 
-// Keyboard: 1-4 to answer, Enter or Space for Next.
+// Keyboard: 1-4 to answer, Enter or Space for Next. Hard mode: H hint, R reveal,
+// Y got it, N missed it.
 document.addEventListener('keydown', (ev) => {
   if (state.view !== 'quiz' || !state.session) return;
+  const hardKey = !ev.ctrlKey && !ev.metaKey && !ev.altKey && { h: hint, r: reveal, y: () => judge(true), n: () => judge(false) }[ev.key.toLowerCase()];
+  if (hardKey) { hardKey(); return; }
+  if (state.session.judge) return;
   if (/^[1-4]$/.test(ev.key) && state.session.step !== 'reveal') answer(Number(ev.key) - 1);
   else if ((ev.key === 'Enter' || ev.key === ' ') && state.session.step === 'reveal' && !ev.target.closest?.('a, button')) { ev.preventDefault(); next(); }
 });
@@ -741,7 +805,7 @@ app.addEventListener('touchstart', (ev) => { touch = ev.touches.length === 1 ? {
 app.addEventListener('touchend', (ev) => {
   const from = touch;
   touch = null;
-  if (!from || state.view !== 'quiz' || state.session?.step !== 'reveal') return;
+  if (!from || state.view !== 'quiz' || state.session?.step !== 'reveal' || state.session.judge) return;
   const dx = ev.changedTouches[0].clientX - from.x;
   const dy = ev.changedTouches[0].clientY - from.y;
   if (dx < -70 && Math.abs(dy) < Math.abs(dx) / 2) next(); // sideways, not a slanted scroll

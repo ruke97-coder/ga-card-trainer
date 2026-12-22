@@ -73,6 +73,7 @@ export const DEFAULT_SETTINGS = {
   tier: 'any',          // any | recent | meta
   elements: [],
   view: 'erase',        // erase | art
+  hard: false,          // hard mode: no choices until you ask for a hint
   cardSize: 100,        // question card size, % of full (CARD_SIZE_MIN to 100)
   length: 20,
   newPerDay: 20,
