@@ -259,6 +259,21 @@ try {
   await p.goto(base); await p.getByText('0 new today').waitFor();
   await p.context().close();
 
+  // Ultra Rare printings: boxes only when the text sits on the art
+  p = await fresh(); await p.goto(base);
+  assert.deepEqual(await p.evaluate(async () => {
+    const { eraseCard } = await import('./js/eraser.js');
+    return [false, true].map((art) => {
+      const c = document.createElement('canvas'); c.width = 500; c.height = 700; const g = c.getContext('2d');
+      g.fillStyle = '#e8e4da'; g.fillRect(0, 0, 500, 700);
+      if (art) for (let y = 500; y < 700; y += 10) for (let x = 0; x < 500; x += 10) { g.fillStyle = `hsl(${(x * 7 + y * 13) % 360} 70% ${40 + ((x * y) % 50)}%)`; g.fillRect(x, y, 10, 10); }
+      g.fillStyle = '#e8e4da'; g.fillRect(20, 480, 200, 18); g.fillStyle = '#111'; g.fillRect(20, 490, 200, 1);
+      const out = document.createElement('canvas'); eraseCard(c, out, 'default', { fullArt: true });
+      return out.getContext('2d').getImageData(250, 560, 1, 1).data[0] < 120; // the box is dark
+    });
+  }), [false, true]);
+  await p.context().close();
+
   // erasing runs in the background, and still works on phones that can't do that
   p = await fresh(); await play(p); await p.locator('.cardwrap.painted').waitFor();
   assert.equal(p.workers().length, 1, 'background worker in use');
