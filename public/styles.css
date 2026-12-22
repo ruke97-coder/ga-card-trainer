@@ -128,6 +128,9 @@ details summary { cursor: pointer; min-height: 40px; display: flex; align-items:
 .choice.wrong { background: rgba(255, 100, 100, .2); border-color: var(--bad); }
 .choice.dim { opacity: .55; }
 .choice .key { display: none; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pair .missed { background: rgba(255, 100, 100, .2); border-color: var(--bad); }
+.pair .got { background: rgba(60, 207, 122, .2); border-color: var(--good); }
 
 .bubble { display: inline-block; background: #3a3f4b; color: #fff; border-radius: 10px; padding: 0 7px; font-size: .86em; font-weight: 600; line-height: 1.5; }
 .ic { display: inline-block; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; font-size: .82em; color: #ffd27a; line-height: 1.45; }
