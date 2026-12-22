@@ -206,6 +206,16 @@ function findTypeBar(data) {
   return -1;
 }
 
+// Is there a real text panel under the type bar? On a framed card over half of
+// it is plain background; where text sits on the art it's about a third at most.
+function plainPanel(data, bar) {
+  const b = { x: 34, y: bar + 24, w: 430, h: 606 - bar };
+  const { dist } = surface(data, b);
+  let plain = 0;
+  for (const d of dist) if (d < 24) plain++;
+  return plain > dist.length * 0.43;
+}
+
 function erasePanel(data, top) {
   const b = { x: PANEL.x, y: top, w: PANEL.w, h: PANEL.bottom - top };
   const n = b.w * b.h;
@@ -411,7 +421,7 @@ function drawBox(g, img, r) {
 // Draws the erased card onto `canvas`. Returns false if the image's pixels
 // can't be read (no CORS), so the caller can fall back to plain covers.
 // opts.keepName: leave the name (after the name question).
-// opts.fullArt: this printing is full-art.
+// opts.fullArt: this printing may be full-art; the picture decides.
 export function eraseCard(img, canvas, kind, opts = {}) {
   canvas.width = W;
   canvas.height = H;
@@ -425,12 +435,14 @@ export function eraseCard(img, canvas, kind, opts = {}) {
     boxes.push(MASTERY.text);
     if (!opts.keepName) boxes.push(MASTERY.name);
   } else {
-    const bar = opts.fullArt ? -1 : findTypeBar(data);
+    let bar = findTypeBar(data);
+    if (opts.fullArt && bar > 0 && !plainPanel(data, bar)) bar = -1;
+    const fullArt = opts.fullArt && bar < 0;
     if (bar > 0) {
       eraseStats(data);
       erasePanel(data, bar);
     } else boxes.push(BOX.text);
-    if (!opts.keepName && (opts.fullArt || !eraseName(data))) boxes.push(BOX.name);
+    if (!opts.keepName && (fullArt || !eraseName(data))) boxes.push(BOX.name);
     for (const d of kind === 'champion' ? [LEVEL, CHAMP_COST] : [COST]) eraseDigits(data, d);
   }
   g.putImageData(image, 0, 0);

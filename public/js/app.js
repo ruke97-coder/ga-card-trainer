@@ -303,7 +303,7 @@ function cardVisual(card, cls = '', { keepName = false } = {}) {
   }
   const kind = Q.kindOf(card);
   const eraseKind = ['champion', 'token', 'mastery'].includes(kind) ? kind : 'default';
-  return `<div class="cardwrap ${cls}" data-erase="${url}" data-kind="${eraseKind}" data-fullart="${Q.isFullArt(ed) ? 1 : 0}" data-keepname="${keepName ? 1 : 0}">
+  return `<div class="cardwrap ${cls}" data-erase="${url}" data-kind="${eraseKind}" data-fullart="${Q.mayBeFullArt(ed) ? 1 : 0}" data-keepname="${keepName ? 1 : 0}">
     <img class="layer orig" src="${url}" crossorigin="anonymous" alt="" draggable="false" onerror="this.parentElement.classList.add('missing')">
     <canvas class="layer erased" width="500" height="700"></canvas>
     <div class="cover c-name"></div><div class="cover c-text"></div><div class="cover c-cost"></div>
@@ -315,7 +315,7 @@ const wrapJob = (wrap) => [wrap.dataset.erase, wrap.dataset.kind, { fullArt: wra
 function cardJob(card, keepName) {
   const ed = Q.quizEdition(card, state.settings.sets.length ? new Set(state.settings.sets) : null, state.setDates);
   const kind = Q.kindOf(card);
-  return [Q.imageUrl(ed.i), ['champion', 'token', 'mastery'].includes(kind) ? kind : 'default', { fullArt: Q.isFullArt(ed), keepName }];
+  return [Q.imageUrl(ed.i), ['champion', 'token', 'mastery'].includes(kind) ? kind : 'default', { fullArt: Q.mayBeFullArt(ed), keepName }];
 }
 
 function paint(wrap, picture) {

@@ -31,8 +31,10 @@ export const STATS_WINDOW = { top: 90, right: 3.5, bottom: 4.5, left: 40 };
 
 export const artWindow = (c) => ART_WINDOWS[kindOf(c)] || ART_WINDOWS.default;
 
-// Ultra Rare (5) and promo/collector printings (6+) are full-art.
-export const isFullArt = (ed) => ed.r >= 5;
+// Ultra Rare (5) and promo/collector printings (6+) can be full-art. First-edition
+// Ultra Rares from Mortal Ambition on mostly are, most others aren't, so the
+// eraser checks the picture.
+export const mayBeFullArt = (ed) => ed.r >= 5;
 export const insetCss = (w) => `inset(${w.top}% ${w.right}% ${w.bottom}% ${w.left}% round 2%)`;
 
 // ---------- sets ----------
@@ -50,7 +52,7 @@ export function quizEdition(card, setFilter, setDates) {
     const inSet = eds.filter((e) => setFilter.has(setKey(e.p)));
     if (inSet.length) pool = inSet;
   }
-  // Common to Super Rare use the standard frame; Ultra Rare and promos are full-art.
+  // Common to Super Rare always use the standard frame; Ultra Rare and promos may not.
   const framed = pool.filter((e) => normal(e) && e.r <= 4);
   const good = pool.filter(normal);
   const pick = (list) => list.find((e) => e.d) || [...list].sort((a, b) => (setDates[setKey(b.p)] || '').localeCompare(setDates[setKey(a.p)] || ''))[0];
