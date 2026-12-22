@@ -62,7 +62,7 @@ In `public/js/quiz.js`:
 In `public/js/eraser.js`:
 
 - `eraser.js` constants (`NAME`, `PANEL`, `COST`, `LEVEL`, `CHAMP_COST`): where the name bar, text panel and cost circles are, in pixels of the 500x700 card image. The text panel is repainted from its own background colour; for the name, cost, level and stats only the characters are filled in, so ornaments and borders stay as printed. If a card looks wrong, tap **Erasing looks off?** on its reveal screen. Stats then lists those cards.
-- `BOX` (in `eraser.js`): Ultra Rare and promo printings are full-art, so their name and rules text are covered with boxes instead. The quiz prefers a standard-frame printing (Common to Super Rare) when a card has one, so boxes only appear for cards printed only in full-art.
+- `BOX` (in `eraser.js`): full-art printings get boxes over the name and rules text instead. The quiz prefers a Common to Super Rare printing when a card has one. For Ultra Rare and promo printings, `plainPanel` looks at the picture: a normal frame has a plain text panel, a full-art card doesn't.
 - Wrong answers are always picked at the hardest level: same type, element and class for names; for effects, the same element set (Exalted included) and the same bonus labels.
 
 When you change files in `public/`, also bump `SHELL_VERSION` in `public/sw.js`, so installed apps pick up the new version.
